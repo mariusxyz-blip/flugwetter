@@ -1,6 +1,6 @@
 // Freiwillige Unterstützung über PayPal und Feedback per Mail
 const TIP = 'Rau_Mari@web.de'; // PayPal-Adresse, leer: kein Button
-const VERSION = '4.2', MAIL = 'Rau_Mari@web.de'; // Feedback; VERSION wie in AndroidManifest.xml
+const VERSION = '4.3', MAIL = 'Rau_Mari@web.de'; // Feedback; VERSION wie in AndroidManifest.xml
 function tip(to) {
   if (!to) return;
   INFO.tip = () => ['Kaffee ausgeben', `<p>Gefällt dir die App? Dann gib mir gern über PayPal einen Kaffee aus. Das ist freiwillig, die App bleibt kostenlos und kann mit oder ohne Kaffee dasselbe.</p><p>PayPal-Adresse:<br><b id="ta" style="user-select:all;-webkit-user-select:all;overflow-wrap:anywhere">${esc(to)}</b></p><p><button class="btn" id="tc">Adresse kopieren</button></p>${li(['Adresse kopieren', `${ext('https://www.paypal.com/myaccount/transfer/homepage', 'PayPal öffnen')} und „Geld senden“ wählen`, 'Adresse einfügen und Betrag eingeben'])}<p>PayPal öffnet sich außerhalb der App. Eine Spendenquittung ist nicht möglich.</p>`];
@@ -11,7 +11,7 @@ function tip(to) {
 }
 let tipOpen;
 function copyBtn() { $('#tc').onclick = () => { getSelection().selectAllChildren($('#ta')); $('#tc').textContent = document.execCommand('copy') ? 'Kopiert' : 'Bitte Adresse lange antippen'; }; }
-INFO.mail = () => ['Feedback geben', `<p>Etwas stimmt nicht oder du hast eine Idee? Schreib mir. Bei Fehlern helfen mir <b>Ort, Uhrzeit</b> und am besten ein Bildschirmfoto.</p><p><button class="btn" id="tm">E-Mail schreiben</button></p><p>Oder von Hand an:<br><b id="ta" style="user-select:all;-webkit-user-select:all;overflow-wrap:anywhere">${esc(MAIL)}</b></p><p><button class="btn g" id="tc">Adresse kopieren</button></p><p>Ist etwas behoben, melde ich mich per E-Mail und sage dir, wie du die neue Version bekommst. In die Mail trägt die App nur ihre Version und dein Handymodell ein. Beides kannst du vor dem Senden löschen.</p>`];
+INFO.mail = () => ['Feedback geben', `<p>Etwas stimmt nicht oder du hast eine Idee? Schreib mir. Bei Fehlern helfen mir <b>Ort, Uhrzeit</b> und am besten ein Bildschirmfoto.</p><p><button class="btn" id="tm">E-Mail schreiben</button></p><p>Oder von Hand an:<br><b id="ta" style="user-select:all;-webkit-user-select:all;overflow-wrap:anywhere">${esc(MAIL)}</b></p><p><button class="btn g" id="tc">Adresse kopieren</button></p><p><b>So bekommst du die neue Version:</b> ${native ? 'Ist etwas behoben, zeigt die App beim Öffnen oben „Neue Version verfügbar“. Tippe dort auf „Herunterladen“. Selbst nachsehen kannst du ganz unten in der App.' : 'Ist etwas behoben, kommt die neue Version von selbst, sobald du die App mit Internet öffnest. Du musst nichts tun.'}</p><p>In die Mail trägt die App nur ihre Version und dein Handymodell ein. Beides kannst du vor dem Senden löschen.</p>`];
 function mailOpen() {
   info('mail'); copyBtn();
   const dev = (/\(([^)]*)\)/.exec(navigator.userAgent) || [])[1] || '', u = `mailto:${MAIL}?subject=${encodeURIComponent('Feedback Flugwetter ' + VERSION)}&body=${encodeURIComponent('Hallo,\r\n\r\n\r\n\r\n---\r\nFlugwetter ' + VERSION + '\r\n' + dev.replace(/; wv$/, ''))}`;
