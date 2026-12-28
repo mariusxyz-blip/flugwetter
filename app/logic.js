@@ -46,6 +46,33 @@ function mosRows(list, src) { // Einheiten "dwd": km/h, m, %
   return out;
 }
 
+// Messwert der nächsten DWD-Station mit Wind und amtliche Warnungen, beides über Bright Sky
+const curUrl = () => `${MOS}/current_weather?lat=${LAT.toFixed(2)}&lon=${LON.toFixed(2)}&max_dist=30000`, alertUrl = () => `${MOS}/alerts?lat=${LAT.toFixed(2)}&lon=${LON.toFixed(2)}`;
+function nowPick(j, elev) { // null: keine Station mit Winddaten in vergleichbarer Höhe
+  const w = j && j.weather; if (!w || w.wind_speed_10 == null) return null;
+  const id = (w.fallback_source_ids || {}).wind_speed_10 || w.source_id, s = (j.sources || []).find(x => x.id === id); if (!s) return null;
+  const at = Date.parse(w.timestamp), dz = Math.round(s.height - elev); if (!at || Math.abs(dz) > 300) return null;
+  const gu = [w.wind_gust_speed_10, w.wind_gust_speed_30, w.wind_gust_speed_60].filter(x => x != null);
+  return { at, g: w.wind_speed_10, gu: gu.length ? Math.max(...gu) : null, d: w.wind_direction_10, name: String(s.station_name || 'Station'), km: s.distance / 1000, dz };
+}
+const SEV = { minor: 0, moderate: 1, severe: 2, extreme: 2 };
+const alertPick = j => { if (!j || !Array.isArray(j.alerts)) throw Error('Antwort unbrauchbar'); return j.alerts.filter(a => a.category !== 'health').map(a => ({ e: String(a.event_de || 'Wetterwarnung'), t: String(a.description_de || '').slice(0, 500), s: SEV[a.severity] ?? 1, a: Date.parse(a.onset || a.effective), b: a.expires ? Date.parse(a.expires) : null })).sort((x, y) => y.s - x.s || x.a - y.a); };
+// Vergleich Messung und ICON für jetzt: 1 stärker, -1 schwächer, 0 passt, null nicht vergleichbar
+function nowCheck(m, raw, ms) {
+  const h = raw.models.icon_seamless.hourly, t = toLocal(ms), k = h.time.findIndex(x => parseT(x) === Math.floor(t / H) * H); if (k < 0 || Math.abs(m.dz) > 150) return null;
+  const a = at(h, 'wind_speed_10m', k), b = at(h, 'wind_speed_10m', k + 1) ?? a, gs = [at(h, 'wind_gusts_10m', k), at(h, 'wind_gusts_10m', k + 1)].filter(x => x != null); if (a == null || !gs.length) return null;
+  const g = a + (b - a) * (t % H) / H, gu = Math.max(...gs), hi = m.g - g >= 8 || (m.gu != null && m.gu - gu >= 10), lo = g - m.g >= 8 || (m.gu != null && gu - m.gu >= 10);
+  return { g, gu, c: hi ? 1 : lo ? -1 : 0 };
+}
+// Windsprung: starke Zunahme oder Drehung vom Boden bis 300 m
+function shear(h, i, elev, g) {
+  const d0 = at(h, 'wind_direction_10m', i); let best = null;
+  for (const z of [80, 120, 150, 200, 300]) { const w = profile(h, i, elev, z); if (!w) continue; const up = w.v - g; if (up >= (z <= 150 ? 15 : 20) && (!best || up > best.v - g + 2)) best = { z, v: w.v }; }
+  if (best) return best;
+  const w = profile(h, i, elev, 150), turn = w && w.d != null && d0 != null ? Math.abs((w.d - d0 + 540) % 360 - 180) : 0;
+  return turn >= 60 && g >= 8 && w.v >= 8 ? { z: 150, v: w.v, from: d0, to: w.d } : null;
+}
+
 const parseT = s => Date.parse(s + (s.length === 16 ? ':00Z' : 'Z'));
 function toLocal(ms) { // echte UTC-ms -> naive Berliner Zeit
   const p = {};
@@ -149,7 +176,7 @@ function evaluate(raw, now, LIM = DEFAULT_LIM) {
     if (fog || (vis != null && vis < 3000)) probs.vis = [fog || vis < 1500 ? 2 : 1, vis];
     if (low != null && low >= 60 && base != null && base < 200) probs.cloud = [1, base];
     return { T, i, g, gu, gi, gui, alt, pr, pp, code, cape, vis, t2, td, low, base, dir: at(h, 'wind_direction_10m', i), cloud: at(h, 'cloud_cover', i), mid: at(h, 'cloud_cover_mid', i), high: at(h, 'cloud_cover_high', i),
-      qnh: at(h, 'pressure_msl', i), frz: at(h, 'freezing_level_height', i), th, top, src, mos, probs,
+      qnh: at(h, 'pressure_msl', i), frz: at(h, 'freezing_level_height', i), th, top, src, mos, probs, sh: shear(h, i, elev, gi),
       L: Math.max(0, ...Object.values(probs).map(p => p[0])), lo: all.length ? Math.min(...all) : alt, hi: all.length ? Math.max(...all) : alt };
   }
   function windows(rows, ok, start, end) {
@@ -245,4 +272,4 @@ function parseCoords(text) {
   if (d) { const f = (a, b, c, neg) => (+a + b / 60 + parseFloat((c || '0').replace(',', '.')) / 3600) * (neg ? -1 : 1); return { lat: f(d[1], d[2], d[3], /s/i.test(d[4])), lon: f(d[5], d[6], d[7], /w/i.test(d[8])) }; }
   return ok(new RegExp(`^\\s*\\(?${N}\\s*[,;\\s]\\s*${E}\\)?\\s*$`).exec(s)) || ok(/^\s*(-?\d{1,2},\d+)[;\s]+(-?\d{1,3},\d+)\s*$/.exec(s)?.map(x => x.replace(',', '.')));
 }
-if (typeof module !== 'undefined') module.exports = { misfit, dirN, setUse, USE0, setRef, REFS, REF0, mosPick, mosRows, mosUrl, mosSources, lift, thL, TH, brief, notice, NOTE, parseCoords, setPlace, evaluate, sun, toLocal, spans, hm, hr, profile, modelUrl, MODELS, DEFAULT_LIM, dayStart, PL, interp };
+if (typeof module !== 'undefined') module.exports = { curUrl, alertUrl, nowPick, alertPick, nowCheck, shear, misfit, dirN, setUse, USE0, setRef, REFS, REF0, mosPick, mosRows, mosUrl, mosSources, lift, thL, TH, brief, notice, NOTE, parseCoords, setPlace, evaluate, sun, toLocal, spans, hm, hr, profile, modelUrl, MODELS, DEFAULT_LIM, dayStart, PL, interp };
