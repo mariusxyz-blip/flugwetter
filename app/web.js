@@ -13,6 +13,8 @@ if (!native) {
       }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
     };
   }
+  // Neu laden holt immer die neueste Fassung (sw.js)
+  $('#uv').hidden = false; $('#uv').textContent = `Version ${VERSION}, neu laden`; $('#uv').onclick = () => location.reload();
   // Der Browser darf Kurzlinks von Google Maps nicht auflösen, Koordinaten gehen immer
   $('.gd p').textContent = 'Dort lange auf die Stelle tippen und die Koordinaten kopieren. Dann hier oben in das Suchfeld einfügen.';
   INFO.home = () => ['Als App aufs iPhone', `<p>Lege Flugwetter zuerst auf den Home-Bildschirm und wähle deinen Ort <b>danach dort</b>. Safari und die App merken sich Orte getrennt.</p>${li(['<b>1.</b> Tippe in Safari auf <b>Teilen</b> (Quadrat mit Pfeil nach oben). Siehst du es nicht, tippe zuerst auf die drei Punkte.', '<b>2.</b> Wähle <b>Zum Home-Bildschirm</b>. Eventuell musst du nach unten wischen oder auf „Mehr“ tippen.', '<b>3.</b> Tippe auf <b>Hinzufügen</b> und öffne Flugwetter über das neue Symbol.'])}<p>Widget und Meldungen gibt es nur in der Android-App.</p>`];

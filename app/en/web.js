@@ -13,6 +13,8 @@ if (!native) {
       }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
     };
   }
+  // Neu laden holt immer die neueste Fassung (sw.js)
+  $('#uv').hidden = false; $('#uv').textContent = `Version ${VERSION}, reload`; $('#uv').onclick = () => location.reload();
   // Der Browser darf Kurzlinks von Google Maps nicht auflösen, Koordinaten gehen immer
   $('.gd p').textContent = "Long-press the spot there and copy the coordinates. Then paste them into the search box above.";
   INFO.home = () => ["As an app on your iPhone", `<p>First add Flugwetter to the Home Screen and choose your place <b>there afterwards</b>. Safari and the app remember places separately.</p>${li(["<b>1.</b> In Safari, tap <b>Share</b> (square with an arrow pointing up). If you don't see it, tap the three dots first.", "<b>2.</b> Choose <b>Add to Home Screen</b>. You may need to scroll down or tap “More”.", "<b>3.</b> Tap <b>Add</b> and open Flugwetter with the new icon."])}<p>Widget and notifications are only available in the Android app.</p>`];

@@ -13,6 +13,8 @@ if (!native) {
       }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
     };
   }
+  // Neu laden holt immer die neueste Fassung (sw.js)
+  $('#uv').hidden = false; $('#uv').textContent = `Versione ${VERSION}, ricarica`; $('#uv').onclick = () => location.reload();
   // Der Browser darf Kurzlinks von Google Maps nicht auflösen, Koordinaten gehen immer
   $('.gd p').textContent = "Lì tieni premuto sul punto e copia le coordinate. Poi incollale qui sopra nel campo di ricerca.";
   INFO.home = () => ["Come app sull'iPhone", `<p>Aggiungi prima Flugwetter alla schermata Home e scegli il luogo <b>dopo, da lì</b>. Safari e l'app ricordano i luoghi separatamente.</p>${li(["<b>1.</b> In Safari tocca <b>Condividi</b> (quadrato con freccia verso l'alto). Se non lo vedi, tocca prima i tre puntini.", "<b>2.</b> Scegli <b>Aggiungi alla schermata Home</b>. Forse devi scorrere in basso o toccare «Altro».", "<b>3.</b> Tocca <b>Aggiungi</b> e apri Flugwetter dalla nuova icona."])}<p>Widget e notifiche ci sono solo nell'app Android.</p>`];
