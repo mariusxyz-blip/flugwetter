@@ -5,6 +5,14 @@ let LAT = HOME.lat, LON = HOME.lon, TZ = 'Europe/Berlin';
 function setPlace(lat, lon, tz) { LAT = lat; LON = lon; if (tz) TZ = tz; }
 const REF0 = 467, REFS = [150, 300, REF0, 700, 1000, 1500]; // wählbare Flughöhe, m über Grund; Höhenwind zählt bis dorthin
 let REF = REF0;
+// Anzeige-Einheiten. Gerechnet und gespeichert wird immer in km/h und Metern; "km/h" in Texten ersetzt ul() durch die gewählte Einheit
+const WUS = { kmh: ['km/h', 1], kn: ['kn', 1 / 1.852] }, KOMMA = typeof LANG === 'undefined' || LANG !== 'en' ? ',' : '.';
+let WU = 'kmh', HU = 'm';
+function setUnits(u) { WU = u === 'air' ? 'kn' : 'kmh'; HU = u === 'air' ? 'ft' : 'm'; } // air: Knoten und Fuß
+const wv = v => v == null ? '–' : String(Math.round(v * WUS[WU][1]) + 0), // Wind
+  wl = v => String(Math.round(v * WUS[WU][1] * 10) / 10).replace('.', KOMMA), // Grenzwert, eine Nachkommastelle wenn nötig
+  hn = m => HU === 'm' ? m : Math.abs(m) < 1000 ? Math.round(m * .328084) * 10 : Math.round(m * 3.28084 / 50) * 50, hgt = m => `${hn(m)} ${HU}`, // Höhe
+  ul = s => WU === 'kmh' ? s : s.replace(/km\/h/g, WUS[WU][0]);
 function setRef(v) { REF = REFS.includes(v) ? v : REF0; }
 const DEFAULT_LIM = { ground: [12, 15], gust: [17, 20], spread: [8, 10], alt: [20, 25] };
 const base = days => `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&timezone=auto&forecast_days=${days}&wind_speed_unit=kmh`;
@@ -65,7 +73,7 @@ function nowCheck(m, raw, ms) {
   const g = a + (b - a) * (t % H) / H, gu = Math.max(...gs), hi = m.g - g >= 8 || (m.gu != null && m.gu - gu >= 10), lo = g - m.g >= 8 || (m.gu != null && gu - m.gu >= 10);
   return { g, gu, c: hi ? 1 : lo ? -1 : 0 };
 }
-// Windsprung: starke Zunahme oder Drehung vom Boden bis 300 m
+// Scherwind: starke Zunahme oder Drehung vom Boden bis 300 m
 function shear(h, i, elev, g) {
   const d0 = at(h, 'wind_direction_10m', i); let best = null;
   for (const z of [80, 120, 150, 200, 300]) { const w = profile(h, i, elev, z); if (!w) continue; const up = w.v - g; if (up >= (z <= 150 ? 15 : 20) && (!best || up > best.v - g + 2)) best = { z, v: w.v }; }
@@ -176,7 +184,7 @@ function evaluate(raw, now, LIM = DEFAULT_LIM) {
     const fog = code === 45 || code === 48;
     if (fog || (vis != null && vis < 3000)) probs.vis = [fog || vis < 1500 ? 2 : 1, vis];
     if (low != null && low >= 60 && base != null && base < 200) probs.cloud = [1, base];
-    return { T, i, g, gu, gi, gui, alt, pr, pp, code, cape, vis, t2, td, low, base, dir: at(h, 'wind_direction_10m', i), cloud: at(h, 'cloud_cover', i), mid: at(h, 'cloud_cover_mid', i), high: at(h, 'cloud_cover_high', i),
+    return { T, i, g, gu, gi, gui, alt, pr, pp, code, cape, cap: at(h, 'cape', i), vis, t2, td, low, base, dir: at(h, 'wind_direction_10m', i), cloud: at(h, 'cloud_cover', i), mid: at(h, 'cloud_cover_mid', i), high: at(h, 'cloud_cover_high', i),
       qnh: at(h, 'pressure_msl', i), frz: at(h, 'freezing_level_height', i), th, top, src, mos, probs, sh: shear(h, i, elev, gi),
       L: Math.max(0, ...Object.values(probs).map(p => p[0])), lo: all.length ? Math.min(...all) : alt, hi: all.length ? Math.max(...all) : alt };
   }
@@ -258,11 +266,11 @@ function notice(days, now, cfg, sent, name, models = 4, total = 4, dirs = []) {
   if (!cfg.on || !d || d.v === '?' || d.v === 'VORBEI') return null;
   const was = sent && sent.day === d.day && sent.lat === LAT && sent.lon === LON ? sent.v : null, good = d.v === 'JA' || (cfg.maybe && d.v === 'VIELLEICHT'), day = eve ? "Demain" : "Auj.";
   if (d.v === was || (!was && !good)) return null;
-  const b = brief(d), W = d.rows.filter(r => ['best', 'mid', 'marg'].includes(r.tier)), best = W.filter(r => r.tier === 'best'), mx = k => Math.round(Math.max(...W.map(r => r[k])));
+  const b = brief(d), W = d.rows.filter(r => ['best', 'mid', 'marg'].includes(r.tier)), best = W.filter(r => r.tier === 'best'), mx = k => wv(Math.max(...W.map(r => r[k])));
   const title = d.v === 'JA' ? `${day} volable : ${b.t}` : d.v === 'NEIN' ? `${day} finalement non volable` : `${day} ${was ? "désormais " : ''}peut-être : ${b.t}`;
   const x = misfit(d, dirs);
   const text = `${name}. ` + (x ? `Attention, le vent de ${x.from} ne convient pas au site${x.when && ` (${x.when})`}. ` : '') + (W.length ? `${best.length ? `Idéal ${spans(best.map(r => r.T))}. ` : ''}Au maximum ${mx('g')} km/h au sol, rafales ${mx('gu')}, vent en altitude ${mx('alt')}.` : "La prévision s'est dégradée.") + (models < total ? ` Seulement ${models} modèles sur ${total} chargés.` : '') + " Vérifie toi-même avant le décollage.";
-  return { title, text, sent: { day: d.day, v: d.v, lat: LAT, lon: LON } };
+  return { title, text: ul(text), sent: { day: d.day, v: d.v, lat: LAT, lon: LON } };
 }
 // Koordinaten aus Text: Google-Maps-Links, "49.1, 8.1", geo:-Links, Grad/Minuten/Sekunden
 function parseCoords(text) {
@@ -273,4 +281,4 @@ function parseCoords(text) {
   if (d) { const f = (a, b, c, neg) => (+a + b / 60 + parseFloat((c || '0').replace(',', '.')) / 3600) * (neg ? -1 : 1); return { lat: f(d[1], d[2], d[3], /s/i.test(d[4])), lon: f(d[5], d[6], d[7], /w/i.test(d[8])) }; }
   return ok(new RegExp(`^\\s*\\(?${N}\\s*[,;\\s]\\s*${E}\\)?\\s*$`).exec(s)) || ok(/^\s*(-?\d{1,2},\d+)[;\s]+(-?\d{1,3},\d+)\s*$/.exec(s)?.map(x => x.replace(',', '.')));
 }
-if (typeof module !== 'undefined') module.exports = { curUrl, alertUrl, nowPick, alertPick, nowCheck, shear, misfit, dirN, setUse, USE0, setRef, REFS, REF0, mosPick, mosRows, mosUrl, mosSources, lift, thL, TH, brief, notice, NOTE, parseCoords, setPlace, evaluate, sun, toLocal, spans, hm, hr, profile, modelUrl, MODELS, DEFAULT_LIM, dayStart, PL, interp };
+if (typeof module !== 'undefined') module.exports = { setUnits, wv, wl, hgt, ul, curUrl, alertUrl, nowPick, alertPick, nowCheck, shear, misfit, dirN, setUse, USE0, setRef, REFS, REF0, mosPick, mosRows, mosUrl, mosSources, lift, thL, TH, brief, notice, NOTE, parseCoords, setPlace, evaluate, sun, toLocal, spans, hm, hr, profile, modelUrl, MODELS, DEFAULT_LIM, dayStart, PL, interp };

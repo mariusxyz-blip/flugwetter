@@ -1,6 +1,6 @@
 // Freiwillige Unterstützung über PayPal und Feedback per Mail
 const TIP = 'Rau_Mari@web.de'; // PayPal-Adresse, leer: kein Button
-const VERSION = '2.6', MAIL = 'mariusxyz@googlemail.com'; // Feedback; VERSION wie in AndroidManifest.xml
+const VERSION = '2.7', MAIL = 'mariusxyz@googlemail.com'; // Feedback; VERSION wie in AndroidManifest.xml
 function tip(to) {
   if (!to) return;
   INFO.tip = () => ["Buy a coffee", `<p>Do you like the app? Feel free to buy me a coffee via PayPal. It is voluntary, the app stays free and does exactly the same with or without coffee.</p><p>PayPal address:<br><b id="ta" style="user-select:all;-webkit-user-select:all;overflow-wrap:anywhere">${esc(to)}</b></p><p><button class="btn" id="tc">Copy address</button></p>${li(["Copy address", `${ext('https://www.paypal.com/myaccount/transfer/homepage', "Open PayPal")} and choose “Send money”`, "Paste the address and enter an amount"])}<p>PayPal opens outside the app. A donation receipt is not possible.</p>`];
@@ -11,7 +11,7 @@ function tip(to) {
 }
 let tipOpen;
 function copyBtn() { $('#tc').onclick = () => { getSelection().selectAllChildren($('#ta')); $('#tc').textContent = document.execCommand('copy') ? "Copied" : "Please long-press the address"; }; }
-INFO.mail = () => ["Give feedback", `<p>Something wrong or got an idea? Write to me in German or English. For errors, <b>place, time</b> and ideally a screenshot help me.</p><p><button class="btn" id="tm">Write an email</button></p><p>Or by hand to:<br><b id="ta" style="user-select:all;-webkit-user-select:all;overflow-wrap:anywhere">${esc(MAIL)}</b></p><p><button class="btn g" id="tc">Copy address</button></p><p><b>How to get the new version:</b> ${native ? "Once something is fixed, the app shows “New version available” at the top when opened. Tap “Download” there. You can also check yourself at the very bottom of the app." : "Once something is fixed, the new version arrives by itself as soon as you open the app with internet. You don't have to do anything."}</p><p>The app only adds its version and your phone model to the email. You can delete both before sending.</p>`];
+INFO.mail = () => ["Give feedback", `<p>Something wrong or got an idea? Write to me in German or English. For errors, <b>place, time</b> and ideally a screenshot help me.</p><p><button class="btn" id="tm">Write an email</button></p><p>Or by hand to:<br><b id="ta" style="user-select:all;-webkit-user-select:all;overflow-wrap:anywhere">${esc(MAIL)}</b></p><p><button class="btn g" id="tc">Copy address</button></p><p><b>How to get the new version:</b> ${native ? "Once something is fixed, the app shows “New version available” at the top when opened. Tap “Download” there. You can also check yourself at the bottom of the settings." : "Once something is fixed, the new version arrives by itself as soon as you open the app with internet. You don't have to do anything."}</p><p>The app only adds its version and your phone model to the email. You can delete both before sending.</p>`];
 function mailOpen() {
   info('mail'); copyBtn();
   const dev = (/\(([^)]*)\)/.exec(navigator.userAgent) || [])[1] || '', u = `mailto:${MAIL}?subject=${encodeURIComponent('Feedback Flugwetter ' + VERSION)}&body=${encodeURIComponent('Hallo,\r\n\r\n\r\n\r\n---\r\nFlugwetter ' + VERSION + '\r\n' + dev.replace(/; wv$/, ''))}`;

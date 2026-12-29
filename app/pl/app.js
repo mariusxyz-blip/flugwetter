@@ -8,12 +8,13 @@ const store = {
   get(k) { try { const n = safe(k) ? native.kept(k) : ''; return JSON.parse(n || localStorage.getItem(k)); } catch { return null; } },
   set(k, v) { const j = JSON.stringify(v); if (safe(k)) native.keep(k, j); try { localStorage.setItem(k, j); } catch { } }
 };
-for (const k of ['place', 'places', 'lim', 'va', 'vs', 'ref', 'use', 'open', 'ok', 'note', 'sent', 'lang']) try { const j = localStorage.getItem(k); if (j && safe(k) && !native.kept(k)) native.keep(k, j); } catch { }
+for (const k of ['place', 'places', 'lim', 'va', 'vs', 'ref', 'use', 'open', 'ok', 'note', 'sent', 'lang', 'unit', 'wname', 'wings']) try { const j = localStorage.getItem(k); if (j && safe(k) && !native.kept(k)) native.keep(k, j); } catch { }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const WD = ["Nd", "Pn", "Wt", "Śr", "Cz", "Pt", "So"], WDL = ["Niedziela", "Poniedziałek", "Wtorek", "Środa", "Czwartek", "Piątek", "Sobota"];
 const nowL = () => toLocal(window.__now || Date.now());
-const r0 = v => v == null ? '–' : Math.round(v), kn = v => Math.round(v / 1.852), DC = LANG === 'en' ? '.' : ',', de = (v, n = 1) => v.toFixed(n).replace('.', DC);
+const r0 = v => v == null ? '–' : Math.round(v), DC = LANG === 'en' ? '.' : ',', de = (v, n = 1) => v.toFixed(n).replace('.', DC);
 const arrow = d => d == null ? '' : `<svg class="ar" viewBox="0 0 16 16" role="img" aria-label="z ${dirN(d)}" style="transform:rotate(${Math.round(d + 180)}deg)"><path d="M8 1l4 6H9.2v8H6.8V7H4z" fill="currentColor"/></svg>`;
+const wrange = a => a ? (wv(a[0]) === wv(a[1]) ? wv(a[1]) : `${wv(a[0])}–${wv(a[1])}`) : '–';
 const range = a => a ? (r0(a[0]) === r0(a[1]) ? r0(a[1]) : `${r0(a[0])}–${r0(a[1])}`) : '–';
 
 // ---- Netz: läuft über Android; im Browser per fetch
@@ -37,6 +38,14 @@ function trouble(m) {
   clearTimeout(timer); if (!lim && again < 5) { again++; timer = setTimeout(() => { if (!document.hidden) load(); }, 60e3); }
   return `<b>Nie udało się pobrać nowych danych.</b> ${off ? "Nie masz teraz połączenia z internetem." : lim ? "Serwis pogodowy Open-Meteo nie przyjmuje dziś więcej zapytań z twojego łącza, osiągnięto dzienny limit. Przełącz między Wi-Fi a danymi mobilnymi albo spróbuj jutro." : "Serwis pogodowy Open-Meteo jest teraz niedostępny. Nie ma to związku z twoim miejscem. Aplikacja sama próbuje dalej. Jeśli to potrwa, przełącz między Wi-Fi a danymi mobilnymi i na chwilę wyłącz VPN lub blokadę reklam."}<button class="btn" data-r>Spróbuj ponownie</button><small>Technika: ${esc(String(m).slice(0, 120))}</small>`;
 }
+// Schirme: Nr. 0 liegt wie früher in lim/va/vs, weitere in wings. wing: Nr. des Schirms, mit dem gerade geflogen wird; er gilt an allen Plätzen
+const wingsAll = () => { const va = store.get('va') || 38; return [{ id: 0, name: store.get('wname') || "Moje skrzydło", lim: store.get('lim') || DEFAULT_LIM, va, vs: store.get('vs') ?? Math.min(va + 10, 90) }, ...(store.get('wings') || [])]; };
+const wingNow = () => { const W = wingsAll(); return W.find(w => w.id === (store.get('wing') || 0)) || W[0]; };
+function saveWing(w) {
+  if (w.id) { store.set('wings', (store.get('wings') || []).filter(x => x.id !== w.id).concat(w).sort((a, b) => a.id - b.id)); return; }
+  store.set('wname', w.name); store.set('lim', w.lim); store.set('va', w.va); store.set('vs', w.vs);
+}
+function setWing() { const w = wingNow(); LIM = w.lim; VA = w.va; VS = w.vs; }
 let place = HOME, gen = 0, fresh = false, lost = false; // fresh: noch kein Ort gewählt; lost: der Browser speichert nichts
 const samePlace = (a, b) => Math.abs(a.lat - b.lat) < 5e-4 && Math.abs(a.lon - b.lon) < 5e-4;
 async function load() {
@@ -75,7 +84,7 @@ function reasons(d) {
   for (const k in NAMES) {
     const hit = d.rows.filter(r => r.probs[k]); if (!hit.length) continue;
     const L = Math.max(...hit.map(r => r.probs[k][0])), vs = hit.map(r => r.probs[k][1]).filter(v => v != null), mx = Math.max(...vs), mn = Math.min(...vs);
-    const val = k === 'storm' ? '' : k === 'therm' ? ` do ${de(mx)} m/s` : k === 'rain' ? ` do ${r0(mx)} %` : k === 'vis' ? (vs.length ? ` od ${de(mn / 1000)} km` : '') : k === 'cloud' ? ` (podstawa ok. ${Math.round(mn / 50) * 50} m)` : ` do ${r0(mx)} km/h${k === 'alt' ? ` (${kn(mx)}&nbsp;kn)` : ''}`;
+    const val = k === 'storm' ? '' : k === 'therm' ? ` do ${de(mx)} m/s` : k === 'rain' ? ` do ${r0(mx)} %` : k === 'vis' ? (vs.length ? ` od ${de(mn / 1000)} km` : '') : k === 'cloud' ? ` (podstawa ok. ${hgt(Math.round(mn / 50) * 50)})` : ` do ${wv(mx)} km/h${k === 'alt' && WU === 'kmh' ? ` (${Math.round(mx / 1.852)}&nbsp;kn)` : ''}`;
     out.push({ L, k, t: NAMES[k] + val, h: spans(hit.map(r => r.T)) });
   }
   return out.sort((a, b) => b.L - a.L);
@@ -96,20 +105,25 @@ document.addEventListener('change', e => { // Modelle wählen
   if (!n.some(x => MODELS[x])) { e.target.checked = true; $('#um').textContent = "Co najmniej jeden model pogody musi pozostać włączony."; return; }
   setUse(n); store.set('use', USE); const y = scrollY; render(''); scrollTo(0, y); const b = $(`[data-u="${m}"]`); if (b) b.focus({ preventScroll: true });
 });
-const refT = () => `${REF === REF0 ? 470 : REF} m`;
+const refT = () => hgt(REF === REF0 ? 470 : REF);
 const feet = m => (Math.round(m * 3.28084 / 50) * 50).toLocaleString(LANG);
 function heights() { // Platz und Flughöhe über dem Meer (MSL) und über Grund (AGL)
-  const e = raw.models.icon_seamless.elevation; if (e == null) return '';
-  const up = REF === REF0 ? 470 : REF, top = Math.round(e) + up, c = (n, v, u, s) => `<div><span>${n}</span><b>${v} m</b><small>${u}</small><small>${s}</small></div>`;
-  return `<div class="hh">${c("Twoje miejsce", r0(e), "MSL, nad poziomem morza", `${feet(e)} ft`)}${c("Wysokość lotu", up, "AGL, nad ziemią", `${feet(up)} ft`)}${c("Wysokość lotu", top, "MSL, nad poziomem morza", `${feet(top)} ft`)}</div><div class="hi"><span>Wysokości w wybranym miejscu</span>${ib('hoehe', "MSL i AGL")}</div>`;
+  const e = raw && raw.models.icon_seamless ? raw.models.icon_seamless.elevation : null; if (e == null) return '';
+  const up = REF === REF0 ? 470 : REF, top = Math.round(e) + up, c = (n, v, u) => `<div><span>${n}</span><b>${hgt(v)}</b><small>${u}</small><small>${HU === 'm' ? feet(v) + ' ft' : v + ' m'}</small></div>`;
+  return `<div class="hh">${c("Twoje miejsce", r0(e), "MSL, nad poziomem morza")}${c("Wysokość lotu", up, "AGL, nad ziemią")}${c("Wysokość lotu", top, "MSL, nad poziomem morza")}</div><div class="hi"><span>Wysokości w wybranym miejscu</span>${ib('hoehe', "MSL i AGL")}</div>`;
 }
-const refSel = () => `<div class="fhc"><label class="fh"><span><b>Moja wysokość lotu</b><small>Wiatr na wysokości liczy się dotąd, nad ziemią</small></span><select id="fh">${REFS.map(v => `<option value="${v}"${v === REF ? ' selected' : ''}>${v === REF0 ? 470 : v} m</option>`).join('')}</select></label>${heights()}</div>`;
+const refSel = () => `<div class="fhc"><label class="fh"><span><b>Moja wysokość lotu</b><small>Wiatr na wysokości liczy się dotąd, nad ziemią</small></span><select id="fh">${REFS.map(v => `<option value="${v}"${v === REF ? ' selected' : ''}>${hgt(v === REF0 ? 470 : v)}</option>`).join('')}</select></label>${heights()}</div>`;
 document.addEventListener('change', e => { if (e.target.id !== 'fh') return; setRef(+e.target.value); store.set('ref', REF); render(''); $('#fh').focus({ preventScroll: true }); });
 const shown = d => d.wins.length ? inWin(d) : d.rows;
+const worst = J => J.slice().sort((a, b) => (b.sh.v - b.gi) - (a.sh.v - a.gi))[0];
+function danger(W) { // Scherwind und CAPE immer zeigen, auch wenn nichts anliegt
+  const J = W.filter(r => r.sh), C = W.map(r => r.cap).filter(v => v != null), c = C.length ? Math.max(...C) : null, l = c == null ? 'n' : c > 500 ? 2 : c > 200 ? 1 : 0;
+  return `<div class="kx"><div><span>Uskok wiatru</span><b>${J.length ? spans(J.map(r => r.T)) : "Brak"}</b>${J.length ? `<small>${shearT(worst(J).sh)}</small>` : ''}<em class="t${J.length ? 1 : 0}">${J.length ? "Ostrożnie" : "Dobrze"}</em></div><div><span>CAPE</span><b>${c == null ? '–' : r0(c)}</b><em class="t${l}">${c == null ? "brak danych" : ["Spokojnie", "Ostrożnie", "Za dużo"][l]}</em></div></div><p class="s kn"><span>Turbulencje do ${hgt(300)} i energia burzowa</span>${ib('scher', "Uskok wiatru i CAPE")}</p>`;
+}
 function kpis(d) { // Höchstwerte im Flugfenster, sonst der angezeigten Stunden
   if (!d.rows.length) return '';
   const lv = (v, k) => v <= LIM[k][0] ? 0 : v <= LIM[k][1] ? 1 : 2, W = shown(d);
-  return `<div class="kpi">${[['g', "Ziemia", 'ground'], ['gu', "Porywy", 'gust'], ['alt', "Wiatr wys.", 'alt']].map(([f, n, k]) => { const v = Math.max(...W.map(r => r[f])), l = lv(v, k); return `<div><span>${n}</span><b>${r0(v)}</b><em class="t${l}">${["Dobrze", "Granica", "Za dużo"][l]}</em></div>`; }).join('')}</div><p class="s">Najwyższe wartości w km/h ${d.wins.length ? "w oknie lotnym" : "w pokazanych godzinach"}${ib('kpi', "Ziemia, porywy, wiatr na wysokości")}</p>${refSel()}`;
+  return `<div class="kpi">${[['g', "Ziemia", 'ground'], ['gu', "Porywy", 'gust'], ['alt', "Wiatr wys.", 'alt']].map(([f, n, k]) => { const v = Math.max(...W.map(r => r[f])), l = lv(v, k); return `<div><span>${n}</span><b>${wv(v)}</b><em class="t${l}">${["Dobrze", "Granica", "Za dużo"][l]}</em></div>`; }).join('')}</div><p class="s">Najwyższe wartości w km/h ${d.wins.length ? "w oknie lotnym" : "w pokazanych godzinach"}${ib('kpi', "Ziemia, porywy, wiatr na wysokości")}</p>${danger(W)}`;
 }
 const votes = d => { const a = d.models.filter(m => m.v !== '?' && USE.includes(m.m)); return ['JA', 'VIELLEICHT', 'NEIN'].map(v => [a.filter(m => m.v === v).length, VT[v]]).filter(x => x[0]).map(x => `${x[0]}× ${x[1]}`).join(', '); };
 function hero(d, days, old) {
@@ -118,12 +132,12 @@ function hero(d, days, old) {
     w = when(d);
     p.push(best.length ? `<b>Najlepiej ${spans(best.map(r => r.T))}</b>` : "Tylko godziny graniczne");
     const b = best[0] || d.rows.find(r => r.tier === 'mid' || r.tier === 'marg');
-    if (b && b.dir != null) p.push(b.g < 4 ? `Kierunek startu: prawie bez wiatru (${r0(b.g)} km/h z ${dirN(b.dir)})` : `Start pod ${dirN(b.dir)} (${r0(b.dir)}°), ziemia ${r0(b.g)} km/h`);
+    if (b && b.dir != null) p.push(b.g < 4 ? `Kierunek startu: prawie bez wiatru (${wv(b.g)} km/h z ${dirN(b.dir)})` : `Start pod ${dirN(b.dir)} (${r0(b.dir)}°), ziemia ${wv(b.g)} km/h`);
     const x = misfit(d, place.dirs); if (x) p.push(`<b>Uwaga: wiatr z ${x.from} nie pasuje do twojego miejsca${x.when && `, ${x.when}`}</b>`);
     if (calm(d)) p.push(calm(d));
     const M = d.rows.filter(r => r.mos && ['best', 'mid', 'marg'].includes(r.tier)), mx = k => Math.max(...M.map(r => r.mos[k] ?? 0));
-    if (!USE.includes('mos') && M.length && (mx('g') > LIM.ground[1] || mx('gu') > LIM.gust[1])) p.push(`<b>Uwaga: MOSMIX przewiduje więcej wiatru, przy ziemi do ${r0(mx('g'))}${mx('gu') ? `, porywy do ${r0(mx('gu'))}` : ''} km/h</b>`);
-    const J = inWin(d).filter(r => r.sh), top = J.slice().sort((a, b) => (b.sh.v - b.gi) - (a.sh.v - a.gi))[0]; if (top) p.push(`<b>Uwaga, uskok wiatru ${spans(J.map(r => r.T))}: przy ziemi ${r0(top.gi)} km/h, ${shearT(top.sh)}</b>`);
+    if (!USE.includes('mos') && M.length && (mx('g') > LIM.ground[1] || mx('gu') > LIM.gust[1])) p.push(`<b>Uwaga: MOSMIX przewiduje więcej wiatru, przy ziemi do ${wv(mx('g'))}${mx('gu') ? `, porywy do ${wv(mx('gu'))}` : ''} km/h</b>`);
+    const J = inWin(d).filter(r => r.sh), top = J.length && worst(J); if (top) p.push(`<b>Uwaga, uskok wiatru ${spans(J.map(r => r.T))}: przy ziemi ${wv(top.gi)} km/h, ${shearT(top.sh)}</b>`);
     if (d.unsure) p.push("Modele niezgodne co do wiatru na wysokości, sprawdź ponownie tuż przed lotem");
   } else if (d.v === 'NEIN') w = re.length && re[0].L === 2 ? re[0].t : "Brak spokojnego okna od 2 godzin";
   else if (d.v === 'VORBEI') w = "Na dziś jest już za późno";
@@ -137,12 +151,13 @@ function hero(d, days, old) {
   return `<div id="hero" class="${old || d.v === '?' ? 'x' : d.v}">${LAND}${WING}<div class="q">Lotnie ${dname(d)}, ${new Date(d.day).getUTCDate()}.${new Date(d.day).getUTCMonth() + 1}?</div><div class="v${VT[d.v].length > 6 ? ' l' : ''}">${VT[d.v]}</div><div class="w">${w}</div>${p.map(x => `<p>${x}</p>`).join('')}${timeline(d)}</div>`;
 }
 const dt = ms => { const t = toLocal(ms), k = Math.round((dayStart(t) - dayStart(nowL())) / 864e5); return `${k === 0 ? "dzisiaj" : k === 1 ? "jutro" : k === -1 ? "wczoraj" : WD[new Date(t).getUTCDay()]} ${hm(t)}`; };
+const amt = s => esc(s).replace(/km\/h/g, 'km&#47;h'); // amtlicher Text: Einheit nicht umrechnen
 const cap = s => s.toLowerCase().replace(/(^|[\s/-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
 function alerts() { // Amtliche Warnungen, abgelaufene fallen weg
   const n = window.__now || Date.now(), W = (raw.warn || []).filter(a => !a.b || a.b > n);
   if (raw.warnErr) return `<div class="warn">Nie udało się sprawdzić oficjalnych ostrzeżeń. Przed startem zajrzyj na ${ext('https://www.dwd.de/warnungen', 'dwd.de/warnungen')}.</div>`;
   if (!W.length) return '';
-  return `<section class="dw s${W[0].s}"><div class="dh">${ico('note')}<b>${W.length > 1 ? "Oficjalne ostrzeżenia" : "Oficjalne ostrzeżenie"} (DWD)</b>${ib('dwd', "Oficjalne ostrzeżenia")}</div>${W.slice(0, 5).map(a => `<div><b>${esc(cap(a.e))}</b><span>${a.a > n ? "od " + dt(a.a) : "obowiązuje teraz"}${a.b ? `, do ${dt(a.b)}` : a.a > n ? " h" : ''}</span><p>${esc(a.t)}</p></div>`).join('')}${W.length > 5 ? `<p>i ${W.length - 5} więcej</p>` : ''}</section>`;
+  return `<section class="dw s${W[0].s}"><div class="dh">${ico('note')}<b>${W.length > 1 ? "Oficjalne ostrzeżenia" : "Oficjalne ostrzeżenie"} (DWD)</b>${ib('dwd', "Oficjalne ostrzeżenia")}</div>${W.slice(0, 5).map(a => `<div><b>${amt(cap(a.e))}</b><span>${a.a > n ? "od " + dt(a.a) : "obowiązuje teraz"}${a.b ? `, do ${dt(a.b)}` : a.a > n ? " h" : ''}</span><p>${amt(a.t)}</p></div>`).join('')}${W.length > 5 ? `<p>i ${W.length - 5} więcej</p>` : ''}</section>`;
 }
 function measured(d) { // Gemessener Wind, nur beim heutigen Tag
   if (d.k !== 0) return '';
@@ -152,10 +167,10 @@ function measured(d) { // Gemessener Wind, nur beim heutigen Tag
   if (!m) return box("Brak odpowiedniej stacji z pomiarem wiatru w promieniu 30 km");
   if (n - m.at > 75 * MIN) return box("Brak aktualnego pomiaru, odśwież");
   const lv = (v, k) => v <= LIM[k][0] ? 0 : v <= LIM[k][1] ? 1 : 2, c = nowCheck(m, raw, n), far = Math.abs(m.dz) > 150;
-  const txt = far ? `Stacja leży ${Math.abs(m.dz)} m ${m.dz > 0 ? "wyżej" : "niżej"} niż twoje miejsce, wiatr może tam być zupełnie inny.` : !c ? '' : `${c.c > 0 ? "<b class=\"t2\">Wieje mocniej niż w prognozie</b>" : c.c < 0 ? "Wieje słabiej niż w prognozie" : "Zgadza się z prognozą"} (${r0(c.g)}, porywy ${r0(c.gu)} km/h)`;
-  return box(`${esc(m.name)}, ${r0(m.km)} km stąd, ${hm(toLocal(m.at))}`, `<div class="mw"><div><span>Wiatr</span><b>${r0(m.g)}</b><em class="t${far ? 'n' : lv(m.g, 'ground')}">km/h</em></div><div><span>Porywy</span><b>${r0(m.gu)}</b>${m.gu == null ? "<em class=\"tn\">brak</em>" : `<em class="t${far ? 'n' : lv(m.gu, 'gust')}">km/h</em>`}</div><div><span>Kierunek</span><b>${dirN(m.d) || '–'}</b>${arrow(m.d)}</div></div>${txt ? `<p class="s">${txt}</p>` : ''}`);
+  const txt = far ? `Stacja leży ${hgt(Math.abs(m.dz))} ${m.dz > 0 ? "wyżej" : "niżej"} niż twoje miejsce, wiatr może tam być zupełnie inny.` : !c ? '' : `${c.c > 0 ? "<b class=\"t2\">Wieje mocniej niż w prognozie</b>" : c.c < 0 ? "Wieje słabiej niż w prognozie" : "Zgadza się z prognozą"} (${wv(c.g)}, porywy ${wv(c.gu)} km/h)`;
+  return box(`${esc(m.name)}, ${r0(m.km)} km stąd, ${hm(toLocal(m.at))}`, `<div class="mw"><div><span>Wiatr</span><b>${wv(m.g)}</b><em class="t${far ? 'n' : lv(m.g, 'ground')}">km/h</em></div><div><span>Porywy</span><b>${wv(m.gu)}</b>${m.gu == null ? "<em class=\"tn\">brak</em>" : `<em class="t${far ? 'n' : lv(m.gu, 'gust')}">km/h</em>`}</div><div><span>Kierunek</span><b>${dirN(m.d) || '–'}</b>${arrow(m.d)}</div></div>${txt ? `<p class="s">${txt}</p>` : ''}`);
 }
-const shearT = s => s.from != null ? `wiatr do ${s.z} m skręca z ${dirN(s.from)} na ${dirN(s.to)}` : `na ${s.z} m już ${r0(s.v)} km/h`;
+const shearT = s => s.from != null ? `wiatr do ${hgt(s.z)} skręca z ${dirN(s.from)} na ${dirN(s.to)}` : `na ${hgt(s.z)} już ${wv(s.v)} km/h`;
 const TL = { best: "Najlepiej", mid: "Dobrze", marg: "Granicznie", no: "Nielotnie", short: "Okno za krótkie" };
 function hours(d) {
   if (!d.rows.length) return '';
@@ -164,8 +179,8 @@ function hours(d) {
   return `<section>${head('gauge', "Godzina po godzinie", "km/h. Wiatr na wysokości: najsilniejszy wiatr do " + refT() + " nad ziemią. Czas lokalny", 'hours')}<div class="sc"><table class="m">
 <tr><th>Godz.</th>${R.map(r => `<td class="${r.tier}" title="${TL[r.tier]}"><b>${hr(r.T)}</b></td>`).join('')}</tr>
 ${line("Kierunek", r => `<td class="${wrongDir(r, place.dirs) ? 't2' : 'tn'}">${arrow(r.dir)}${dirN(r.dir)}</td>`)}
-${line("Ziemia", r => `<td class="${lv(r.g, 'ground')}">${r0(r.g)}</td>`)}${line("Porywy", r => `<td class="${r.probs.spread && r.probs.spread[0] > (r.probs.gust || [0])[0] ? 't' + r.probs.spread[0] : lv(r.gu, 'gust')}">${r0(r.gu)}</td>`)}
-${line("Wiatr wys.", r => `<td class="${lv(r.alt, 'alt')}">${r0(r.alt)}</td>`)}${line("Deszcz %", r => `<td class="t${(r.probs.rain || [0])[0]}">${r0(r.pp)}</td>`)}
+${line("Ziemia", r => `<td class="${lv(r.g, 'ground')}">${wv(r.g)}</td>`)}${line("Porywy", r => `<td class="${r.probs.spread && r.probs.spread[0] > (r.probs.gust || [0])[0] ? 't' + r.probs.spread[0] : lv(r.gu, 'gust')}">${wv(r.gu)}</td>`)}
+${line("Wiatr wys.", r => `<td class="${lv(r.alt, 'alt')}">${wv(r.alt)}</td>`)}${line("Deszcz %", r => `<td class="t${(r.probs.rain || [0])[0]}">${r0(r.pp)}</td>`)}
 ${line("Widocz. km", r => `<td class="${r.vis == null && !r.probs.vis ? 'tn' : 't' + (r.probs.vis || [0])[0]}">${r.vis == null ? '–' : r.vis >= 10000 ? '>10' : de(r.vis / 1000)}</td>`)}${line('Temp °C', r => `<td class="tn">${r0(r.t2)}</td>`)}
 </table></div><div class="lg">${Object.keys(TL).filter(k => R.some(r => r.tier === k)).map(k => `<span><i class="${k}"></i>${TL[k]}</span>`).join('')}</div></section>`;
 }
@@ -177,8 +192,8 @@ const ico = k => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="current
 const ib = (k, t) => `<button class="q-i" data-i="${k}" aria-label="Objaśnienie: ${t}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5.5M12 7.5v.1"/></svg></button>`;
 let OPEN = store.get('open') || []; // aufgeklappte Karten, bleibt gespeichert
 const fold = (f, k, t, sub, info, body, cls = '') => `<section class="fo ${cls}"><details data-f="${f}"${OPEN.includes(f) ? ' open' : ''}><summary class="hd">${ico(k)}<div><h2>${t}</h2><p>${sub}</p></div><svg class="cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>${body}</details>${ib(info, t)}</section>`;
-document.addEventListener('toggle', e => { const f = e.target.dataset && e.target.dataset.f; if (!f || e.target.open === OPEN.includes(f)) return; OPEN = e.target.open ? [...OPEN, f] : OPEN.filter(x => x !== f); store.set('open', OPEN); allBtn(); }, true);
-const FOLDS = ['mos', 'therm', 'wolken', 'air', 'tempo', 'cmp', 'sun', 'luft'], allT = () => OPEN.length ? "Zwiń wszystkie karty" : "Rozwiń wszystkie karty";
+document.addEventListener('toggle', e => { const f = e.target.dataset && e.target.dataset.f; if (!f || e.target.open === OPEN.includes(f)) return; OPEN = e.target.open ? [...OPEN, f] : OPEN.filter(x => x !== f); store.set('open', OPEN); allBtn(); if (f === 'orte' && e.target.open) { overview(); ovDraw(); } }, true);
+const FOLDS = ['orte', 'mos', 'therm', 'wolken', 'air', 'tempo', 'cmp', 'sun', 'luft'], allT = () => OPEN.length ? "Zwiń wszystkie karty" : "Rozwiń wszystkie karty";
 document.addEventListener('click', e => { // alle Karten auf oder zu
   if (!e.target.closest('#al')) return; OPEN = OPEN.length ? [] : [...FOLDS]; store.set('open', OPEN);
   document.querySelectorAll('[data-f]').forEach(x => { x.open = OPEN.includes(x.dataset.f); }); allBtn();
@@ -192,22 +207,31 @@ document.addEventListener('click', e => { if (e.target.closest('[data-r]')) { ag
 document.addEventListener('click', e => { const a = e.target.closest('a[data-u8]'); if (a) { e.preventDefault(); web(a.href); } });
 $('#lg').textContent = LANG.toUpperCase(); $('#lg').onclick = () => info('lang');
 document.addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (!b) return; closeInfo(); if (b.dataset.lang !== LANG) { store.set('lang', b.dataset.lang); window.name = 'lang:' + b.dataset.lang; location.reload(); } });
-$('#ds').onclick = () => info('ds'); $('#lz').onclick = () => info('lz');
+const NEU = '2.7'; // gehört zum Text INFO.neu: bei jeder neuen Version beides anpassen, der Test prüft es
+$('#vn').textContent = `Wersja ${NEU}: co nowego?`; $('#vn').onclick = () => info('neu'); $('#si').onclick = () => info('si'); $('#ds').onclick = () => info('ds'); $('#lz').onclick = () => info('lz');
 const ext = (u, t) => `<a data-u8 href="${u}">${t}</a>`;
 const INFO = { // Texte hinter den Info-Knöpfen
-  ds: () => ["Prywatność", `<p>Aplikacja nie ma konta, reklam ani analizy twojego zachowania. Twórca nie otrzymuje od ciebie żadnych danych, chyba że sam napiszesz do niego e-mail.</p>${li(["<b>Na telefonie</b> zostają twoje miejsca, ustawienia i ostatnie dane pogodowe." + (native ? " Po odinstalowaniu są usuwane." : " Jeśli usuniesz aplikację z ekranu początkowego lub dane witryn w Safari, przepadną."), "<b>Lokalizacja:</b> tylko gdy dotkniesz „Użyj bieżącej lokalizacji”, nigdy w tle. Miejsce możesz też wybrać ręcznie.", "<b>Współrzędne</b> zapisanych miejsc trafiają szyfrowane do Open-Meteo i Bright Sky, aby mogły dostarczyć pogodę." + (native ? " Z widżetem lub powiadomieniami dzieje się to także w tle." : ''), "<b>Mapa i nazwy miejsc</b> pochodzą z OpenStreetMap, wyszukiwanie miejsc z Open-Meteo.", "<b>Przyciski do innych stron</b> (Windy, mosmix.de, Google Maps) otwierają się poza aplikacją." + (native ? " Jeśli udostępnisz krótki link z Google Maps, aplikacja odczyta go w Google." : ''), ...(native ? ["<b>Nowe wersje:</b> przy otwarciu aplikacja pyta GitHub, czy jest aktualizacja. Nie przesyła przy tym żadnych miejsc."] : []), native ? "Ze względów technicznych wszystkie te usługi widzą twój <b>adres IP</b>." : "Ze względów technicznych wszystkie te usługi i dostawca tej strony widzą twój <b>adres IP</b>."])}<!--ANBIETER-->`],
+  si: () => ["Czy aplikacja jest bezpieczna?", li(["<b>Kto za tym stoi?</b> Pilot paralotni z napędem. Aplikacja to projekt hobbystyczny, zaprogramowany z pomocą AI (Claude). Jest darmowa i bez reklam.",
+    "<b>Jakie dane?</b> Bez konta, bez śledzenia, bez własnego serwera. Miejsca i ustawienia zostają w telefonie. Tylko współrzędne i szukane hasła trafiają do serwisów pogody i map. Więcej w „Prywatność”.",
+    native ? "<b>Jakie uprawnienia?</b> Internet, powiadomienia i lokalizacja. Lokalizacja tylko po dotknięciu „Użyj bieżącej lokalizacji”. Brak dostępu do kontaktów, zdjęć, wiadomości i mikrofonu." : "<b>Jakie uprawnienia?</b> Tylko lokalizacja, i to tylko gdy dotkniesz „Użyj bieżącej lokalizacji” i na to pozwolisz. Nic nie jest instalowane, aplikacja działa w przeglądarce.",
+    "<b>Gdzie się znajduje?</b> Na GitHubie. Każdy może ją tam pobrać, zmieniać może ją tylko autor.",
+    ...(native ? ["<b>Dlaczego Android ostrzega przy instalacji?</b> Bo aplikacja nie pochodzi ze Sklepu Play. Tak jest z każdą taką aplikacją. Pobieraj ją tylko z oficjalnej strony. Android przyjmuje tylko aktualizacje podpisane tym samym kluczem.", "<b>Sprawdź samodzielnie:</b> plik instalacyjny możesz sprawdzić wieloma skanerami antywirusowymi na virustotal.com. Albo użyj wersji w przeglądarce, wtedy nic nie jest instalowane."] : [])])],
+  ds: () => ["Prywatność", `<p>Aplikacja nie ma konta, reklam ani analizy twojego zachowania. Twórca nie otrzymuje od ciebie żadnych danych, chyba że sam napiszesz do niego e-mail.</p>${li(["<b>Na telefonie</b> zostają twoje miejsca, ustawienia i ostatnie dane pogodowe." + (native ? " Po odinstalowaniu są usuwane." : " Jeśli usuniesz aplikację z ekranu początkowego lub dane witryn w Safari, przepadną."), "<b>Lokalizacja:</b> tylko gdy dotkniesz „Użyj bieżącej lokalizacji”, nigdy w tle. Miejsce możesz też wybrać ręcznie.", "<b>Współrzędne</b> zapisanych miejsc trafiają szyfrowane do Open-Meteo i Bright Sky, aby mogły dostarczyć pogodę." + (native ? " Z widżetem lub powiadomieniami dzieje się to także w tle." : ''), "<b>Mapa i nazwy miejsc</b> pochodzą z OpenStreetMap, wyszukiwanie miejsc z Open-Meteo i OpenStreetMap.", "<b>Przyciski do innych stron</b> (Windy, mosmix.de, Google Maps) otwierają się poza aplikacją." + (native ? " Jeśli udostępnisz krótki link z Google Maps, aplikacja odczyta go w Google." : ''), ...(native ? ["<b>Nowe wersje:</b> przy otwarciu aplikacja pyta GitHub, czy jest aktualizacja. Nie przesyła przy tym żadnych miejsc."] : []), native ? "Ze względów technicznych wszystkie te usługi widzą twój <b>adres IP</b>." : "Ze względów technicznych wszystkie te usługi i dostawca tej strony widzą twój <b>adres IP</b>."])}<!--ANBIETER-->`],
   lz: () => ["Źródła i licencje", `${li([`<b>Pogoda:</b> ${ext('https://open-meteo.com/', 'Open-Meteo.com')}, ${ext(BY, 'CC BY 4.0')}, z danymi DWD, ECMWF, Météo-France, NOAA i UK Met Office`, `<b>MOSMIX, pomiary i oficjalne ostrzeżenia:</b> ${ext('https://www.dwd.de/', "Niemiecka służba meteo (DWD)")}, ${ext(BY, 'CC BY 4.0')}, przez ${ext('https://brightsky.dev/', 'Bright Sky')}. Wartości są przeliczone i zaokrąglone na potrzeby aplikacji.`, `<b>Mapa i nazwy miejsc:</b> ${ext('https://www.openstreetmap.org/copyright', "© współtwórcy OpenStreetMap")}, ODbL`, `<b>Wyświetlanie mapy:</b> ${ext('https://leafletjs.com/', 'Leaflet')}, licencja BSD-2, © Volodymyr Agafonkin, CloudMade`])}<p>Ocenę (Tak, Może, Nie) oblicza sama aplikacja. Nie pochodzi od serwisów pogodowych.</p>`],
   lang: () => ["Język", `<div class="lgs">${Object.keys(LANGS).map(l => `<button class="btn${l === LANG ? '' : ' g'}" lang="${l}" data-lang="${l}" aria-pressed="${l === LANG}">${LANGS[l]}</button>`).join('')}</div>`],
+  orte: () => ["Moje miejsca", `<p>Wszystkie zapisane miejsca z dziś i jutro jedno pod drugim. Od razu widzisz, gdzie możesz latać.</p><p>Poniżej podane jest okno lotu. Dotknij, aby przejść do miejsca. Nowe miejsca dodasz przez <b>Zmień miejsce</b>, najwyżej 6.</p><p>Oceniana jest tylko pogoda w samych miejscach, nie na trasie między nimi.</p>`],
   hoehe: () => ["MSL i AGL", `${li(["<b>MSL:</b> wysokość nad poziomem morza (n.p.m.). Tak podawane są wysokości na mapach lotniczych.", "<b>AGL:</b> wysokość nad ziemią, tutaj zawsze od twojego miejsca. Samo miejsce leży więc na 0 m AGL."])}<p>Obliczenie: wysokość miejsca plus wysokość lotu nad ziemią daje wysokość nad poziomem morza.</p><p>Wysokość miejsca pochodzi z modelu terenu o siatce około 90 m. W stromym terenie może wyraźnie odbiegać. Gdy lecisz nad niższym lub wyższym terenem, zmienia się twoja odległość od ziemi.</p><p>Wartości są zaokrąglone i nie nadają się do granic przestrzeni powietrznej. Do tego służą wysokościomierz i aktualna mapa.</p>`],
   app: () => ["Jak czytać aplikację", `<p><b>Zawsze sprawdź pogodę samodzielnie.</b> Aplikacja to tylko pomoc, wszystkie dane są bez gwarancji.</p><p>U góry widać, czy w wybranym dniu możesz latać:</p>${li(["<b>Tak:</b> co najmniej 2 godziny z rzędu wszystko jest na zielono (pod koniec dnia wystarczy 1 godzina).", "<b>Może:</b> jest okno, ale niektóre wartości są graniczne.", "<b>Nie:</b> brak wystarczającego okna.", "<b>Po czasie:</b> na dziś jest już za późno."])}<p>Karty poniżej pokazują najważniejsze w jednym wierszu. Dotknięcie je rozwija i tak zostaje, aż je zamkniesz.</p><p>W <b>Zmień miejsce</b> widzisz wszystkie swoje miejsca z dziś i jutrem. Dotknięcie zmienia miejsce, przez <b>Usuń miejsca</b> robisz porządek. Tam podajesz też, przy jakich <b>kierunkach wiatru</b> możesz startować. Jeśli wiatr nie pasuje, aplikacja ostrzega. Nie zmienia to Tak, Może lub Nie.</p><p>U góry wybierasz dzień. Od 3 dni naprzód to tylko tendencja.</p><p><b>Modele wiatru</b> liczą, ile modeli pogody samodzielnie mówi Tak, Może lub Nie. Im bardziej zgodne, tym pewniej.</p><p><b>Start pod SW</b> oznacza: wiatr wieje z południowego zachodu i startujesz w tym kierunku.</p><p>Wszystkie <b>godziny</b> to czas lokalny wybranego miejsca, nie UTC. W NOTAM i oficjalnej pogodzie lotniczej jest UTC: w Europie Środkowej zimą dodaj 1 godzinę, latem 2.</p><p><b>Miejsce</b> zmieniasz przyciskiem tuż pod tytułem.</p><p>Strzałką u góry po prawej pobierasz nowe dane. „Stan” pokazuje, z kiedy są.</p>`],
   jetzt: () => ["Zmierzone teraz", `<p>Rzeczywisty pomiar najbliższej stacji niemieckiej służby meteo, która mierzy wiatr. To nie prognoza.</p>${li(["<b>Wiatr:</b> średnia z ostatnich 10 minut na wysokości 10 m.", "<b>Porywy:</b> najsilniejszy poryw ostatniej godziny.", "<b>Porównanie:</b> w nawiasie jest to, co ICON przewiduje na teraz. Jeśli pomiar wyraźnie odbiega, prognoza w tej chwili się nie zgadza."])}<p>Stacja nie stoi na twoim miejscu. Im dalej i im bardziej pagórkowato, tym mniej warta jest ta wartość. Na miejscu zawsze sam spójrz na rękaw.</p><p>Stacje są prawie tylko w Niemczech i blisko granicy. Wartości mają często 15 do 45 minut.</p>`],
   dwd: () => ["Oficjalne ostrzeżenia", `<p>Te ostrzeżenia wydaje niemiecka służba meteo dla twojej gminy, aplikacja pokazuje jej angielski tekst bez zmian.</p>${li([col('f1', "Żółty:") + " ostrzeżenie pogodowe", col('fo2', "Pomarańczowy:") + " istotne zjawiska", col('f2', "Czerwony:") + " gwałtowna pogoda"])}<p>Nie zmieniają Tak lub Nie, bo często dotyczą tylko części gminy lub większych wysokości. Dlatego przeczytaj tekst. Ostrzeżenia są tylko dla Niemiec. Nie pojawiają się w widżecie ani w powiadomieniach.</p>`],
   tl: () => ["Przebieg dnia", `<p>Każde pole to jedna godzina. Liczba to godzina rozpoczęcia: <b>15</b> oznacza od 15:00 do 16:00.</p>${li([col('best', "Najlepiej:") + " najspokojniejsze godziny", col('mid', "Dobrze:") + " wszystko zielone, ale bliżej twoich granic", col('marg', "Granicznie:") + " co najmniej jedna wartość jest żółta", col('no', "Nielotnie:") + " co najmniej jedna wartość jest czerwona", col('short', "Okno za krótkie:") + " godzina pasuje, ale za mało z rzędu"])}<p>Dla dzisiaj widzisz tylko pozostałe godziny. Pokazany jest czas od około 30 minut przed wschodem do 30 minut po zachodzie słońca.</p>`],
-  kpi: () => ["Ziemia, porywy, wiatr na wysokości", `<p>Najwyższe wartości w oknie lotnym. Jeśli go nie ma, liczą się wszystkie pokazane godziny.</p>${li([`<b>Ziemia:</b> średni wiatr na wysokości 10 m. Dobrze do ${LIM.ground[0]}, granica do ${LIM.ground[1]} km/h.`, `<b>Porywy:</b> krótkie szczyty wiatru przy ziemi. Dobrze do ${LIM.gust[0]}, granica do ${LIM.gust[1]} km/h.`, `<b>Wiatr na wysokości:</b> najsilniejszy wiatr do twojej wysokości lotu, teraz ${refT()} nad ziemią. Dobrze do ${LIM.alt[0]}, granica do ${LIM.alt[1]} km/h.`])}<p><b>Wysokość lotu</b> ustawiasz tuż poniżej. Liczy się nad ziemią, od twojego startowiska. Wybierz największą wysokość, na jaką chcesz się wznieść: wyżej zwykle wieje mocniej, więc wynik będzie surowszy. Dotyczy też widżetu i powiadomień.</p><p>Granice możesz zmienić na samym dole.</p>`],
-  hours: () => ["Godzina po godzinie", `<p>Każda kolumna to jedna godzina. Przesuń w lewo, aby zobaczyć kolejne.</p>${li(["<b>Kierunek:</b> litery mówią, skąd wieje wiatr (N = północ, E = wschód, S = południe, W = zachód). Strzałka pokazuje, dokąd wieje. Czerwony oznacza: nie pasuje do kierunków podanych dla tego miejsca.", `<b>Porywy:</b> kolor uwzględnia też porywistość, czyli porywy minus wiatr. Dobrze do ${LIM.spread[0]}, granica do ${LIM.spread[1]} km/h.`, "<b>Wiatr na wysokości:</b> środkowa wartość wybranych modeli na twojej wysokości lotu. Jeśli niżej wieje mocniej, liczy się mocniejsza wartość.", "<b>Deszcz:</b> prawdopodobieństwo. Od 30 % żółty, od 60 % lub przy prognozowanym deszczu czerwony.", "<b>Widoczność:</b> poniżej 3 km żółta, poniżej 1,5 km lub przy mgle czerwona. Kreska oznacza: brak danych."])}`],
+  kpi: () => ["Ziemia, porywy, wiatr na wysokości", `<p>Najwyższe wartości w oknie lotnym. Jeśli go nie ma, liczą się wszystkie pokazane godziny.</p>${li([`<b>Ziemia:</b> średni wiatr na wysokości 10 m. Dobrze do ${wl(LIM.ground[0])}, granica do ${wl(LIM.ground[1])} km/h.`, `<b>Porywy:</b> krótkie szczyty wiatru przy ziemi. Dobrze do ${wl(LIM.gust[0])}, granica do ${wl(LIM.gust[1])} km/h.`, `<b>Wiatr na wysokości:</b> najsilniejszy wiatr do twojej wysokości lotu, teraz ${refT()} nad ziemią. Dobrze do ${wl(LIM.alt[0])}, granica do ${wl(LIM.alt[1])} km/h.`])}<p><b>Wysokość lotu</b> ustawiasz w ustawieniach. Liczy się nad ziemią, od twojego startowiska. Wybierz największą wysokość, na jaką chcesz się wznieść: wyżej zwykle wieje mocniej, więc wynik będzie surowszy. Dotyczy też widżetu i powiadomień.</p><p>Granice możesz zmienić w ustawieniach.</p>`],
+  neu: () => [`Nowości w wersji ${NEU}`, li(["<b>Dwie strony:</b> na dole przełączasz między „Pogoda” a „Ustawienia”. Na stronie pogody jest teraz tylko to, czego potrzebujesz przed lotem.", "<b>Jednostki:</b> w ustawieniach wybierasz km&#47;h i metry albo węzły i stopy.", "<b>Kilka skrzydeł:</b> w ustawieniach dodasz kolejne skrzydła z własną prędkością i granicami wiatru. Dotknij tego, na którym latasz.", "<b>Moje miejsca:</b> od dwóch zapisanych miejsc widzisz od razu, gdzie warunki pasują dziś i jutro.", "<b>Uskok wiatru i CAPE:</b> obie wartości są teraz zawsze tuż pod wartościami wiatru.", "<b>Szukanie lotnisk:</b> wyszukiwarka znajduje też lotniska, na przykład „Flugplatz Taucha”."])],
+  scher: () => ["Uskok wiatru i CAPE", `<p><b>Uskok wiatru:</b> jeśli wiatr do ${hgt(150)} wzrasta o co najmniej ${wl(15)} km/h, do ${hgt(300)} o ${wl(20)} km/h albo mocno skręca, aplikacja ostrzega. Pomiędzy może być turbulentnie, a w górze gorzej lecisz pod wiatr. Typowe rano i wieczorem. Samo ostrzeżenie nie wpływa na Tak lub Nie.</p><p><b>CAPE:</b> energia dla burz i silnej termiki. Poniżej 200 spokojnie, od 200 ostrożnie, powyżej 500 nielotnie.</p><p>Pokazana jest najwyższa wartość w oknie lotu. Jeśli go nie ma, liczą się wszystkie pokazane godziny. Uskok wiatru pochodzi z modelu ICON, który nie zna lokalnych efektów przy wzgórzach i skrajach lasu.</p>`],
+  hours: () => ["Godzina po godzinie", `<p>Każda kolumna to jedna godzina. Przesuń w lewo, aby zobaczyć kolejne.</p>${li(["<b>Kierunek:</b> litery mówią, skąd wieje wiatr (N = północ, E = wschód, S = południe, W = zachód). Strzałka pokazuje, dokąd wieje. Czerwony oznacza: nie pasuje do kierunków podanych dla tego miejsca.", `<b>Porywy:</b> kolor uwzględnia też porywistość, czyli porywy minus wiatr. Dobrze do ${wl(LIM.spread[0])}, granica do ${wl(LIM.spread[1])} km/h.`, "<b>Wiatr na wysokości:</b> środkowa wartość wybranych modeli na twojej wysokości lotu. Jeśli niżej wieje mocniej, liczy się mocniejsza wartość.", "<b>Deszcz:</b> prawdopodobieństwo. Od 30 % żółty, od 60 % lub przy prognozowanym deszczu czerwony.", "<b>Widoczność:</b> poniżej 3 km żółta, poniżej 1,5 km lub przy mgle czerwona. Kreska oznacza: brak danych."])}`],
   why: () => ["Dlaczego?", `<p>Tu widać, które wartości utrudniają dzień i o jakich godzinach.</p>${li([col('f2', "Za dużo:") + " w tych godzinach nielotnie", col('f1', "Granica:") + " możliwe, ale ostrożnie"])}<p><b>Porywistość</b> to różnica między porywami a średnim wiatrem. Duża różnica oznacza niespokojne powietrze.</p>`],
-  air: () => ["Wiatry na wysokości", `<p>Dotknij godziny u góry. Każdy pasek pokazuje wiatr na tej wysokości nad ziemią, im dłuższy, tym silniejszy.</p>${li([`Linie przerywane to twoje granice: ${LIM.alt[0]} i ${LIM.alt[1]} km/h.`, `Na wysokości 10 m obowiązują twoje granice wiatru przy ziemi: ${LIM.ground[0]} i ${LIM.ground[1]} km/h.`, "Strzałka pokazuje, dokąd wieje wiatr. Litery mówią, skąd wieje."])}<p><b>Uskok wiatru:</b> jeśli wiatr do 150 m wzrasta o co najmniej 15 km/h, do 300 m o 20 km/h albo mocno skręca, aplikacja ostrzega. Pomiędzy może być turbulentnie, a w górze gorzej lecisz pod wiatr. Typowe rano i wieczorem. Samo ostrzeżenie nie wpływa na Tak lub Nie.</p><p>Dla Tak lub Nie liczy się wiatr do twojej wysokości lotu, teraz ${refT()} nad ziemią. Wyższe poziomy są tylko informacyjne.</p>`],
-  tempo: () => ["Twoja prędkość", `<p>Tak szybko lecisz względem ziemi, gdy lecisz dokładnie pod wiatr lub dokładnie z wiatrem. Godzinę wybierasz przy wiatrach na wysokości.</p>${li([col('f0', "od 20 km/h:") + " dobrze wrócisz", col('f1', "10 do 20 km/h:") + " powrót trwa długo, zaplanuj paliwo", col('f2', "poniżej 10 km/h:") + " prawie lub wcale nie lecisz do przodu"])}<p>Przy liczbie ujemnej znosiłoby cię do tyłu.</p><p>${VS ? `<b>Trymery zamknięte</b> to twoja wolna prędkość (${r0(VA)} km/h), <b>otwarte</b> to szybka, z otwartymi trymerami lub na speedzie (${r0(VS)} km/h).` : `Obliczono dla prędkości własnej ${r0(VA)} km/h.`} ${VA === 38 || VS === vsOf(null) ? "Wartości początkowe to tylko szacunki, każde skrzydło jest inne." : ''} Dla każdego ustawienia trymerów zmierz GPS-em raz pod wiatr i raz z wiatrem: średnia to twoja wartość. Wpiszesz ją na samym dole.</p><p>Powrót planuj raczej z wolną prędkością, wtedy z otwartymi trymerami masz jeszcze rezerwę. Jak ustawiać trymery i przyspieszać w turbulencji, opisuje instrukcja twojego skrzydła.</p>`],
+  air: () => ["Wiatry na wysokości", `<p>Dotknij godziny u góry. Każdy pasek pokazuje wiatr na tej wysokości nad ziemią, im dłuższy, tym silniejszy.</p>${li([`Linie przerywane to twoje granice: ${wl(LIM.alt[0])} i ${wl(LIM.alt[1])} km/h.`, `Na wysokości ${hgt(10)} obowiązują twoje granice wiatru przy ziemi: ${wl(LIM.ground[0])} i ${wl(LIM.ground[1])} km/h.`, "Strzałka pokazuje, dokąd wieje wiatr. Litery mówią, skąd wieje."])}<p><b>Uskok wiatru:</b> jeśli wiatr do ${hgt(150)} wzrasta o co najmniej ${wl(15)} km/h, do ${hgt(300)} o ${wl(20)} km/h albo mocno skręca, aplikacja ostrzega. Pomiędzy może być turbulentnie, a w górze gorzej lecisz pod wiatr. Typowe rano i wieczorem. Samo ostrzeżenie nie wpływa na Tak lub Nie.</p><p>Dla Tak lub Nie liczy się wiatr do twojej wysokości lotu, teraz ${refT()} nad ziemią. Wyższe poziomy są tylko informacyjne.</p>`],
+  tempo: () => ["Twoja prędkość", `<p>Tak szybko lecisz względem ziemi, gdy lecisz dokładnie pod wiatr lub dokładnie z wiatrem. Godzinę wybierasz przy wiatrach na wysokości.</p>${li([col('f0', `od ${wl(20)} km/h:`) + " dobrze wrócisz", col('f1', `${wl(10)} do ${wl(20)} km/h:`) + " powrót trwa długo, zaplanuj paliwo", col('f2', `poniżej ${wl(10)} km/h:`) + " prawie lub wcale nie lecisz do przodu"])}<p>Przy liczbie ujemnej znosiłoby cię do tyłu.</p><p>${VS ? `<b>Trymery zamknięte</b> to twoja wolna prędkość (${wv(VA)} km/h), <b>otwarte</b> to szybka, z otwartymi trymerami lub na speedzie (${wv(VS)} km/h).` : `Obliczono dla prędkości własnej ${wv(VA)} km/h.`} ${VA === 38 || VS === vsOf(null) ? "Wartości początkowe to tylko szacunki, każde skrzydło jest inne." : ''} Dla każdego ustawienia trymerów zmierz GPS-em raz pod wiatr i raz z wiatrem: średnia to twoja wartość. Wpiszesz ją w ustawieniach.</p><p>Powrót planuj raczej z wolną prędkością, wtedy z otwartymi trymerami masz jeszcze rezerwę. Jak ustawiać trymery i przyspieszać w turbulencji, opisuje instrukcja twojego skrzydła.</p>`],
   cmp: () => ["Porównanie modeli", `<p>Każdy model pogody liczy inaczej. Jeśli paski leżą blisko siebie, prognoza jest pewniejsza.</p>${li(["<b>ICON (D2/EU):</b> niemiecka służba meteo, przez pierwsze 2 dni bardzo dokładny w Niemczech i okolicy", "<b>AROME/ARPEGE:</b> Francja, we Francji i okolicy również bardzo dokładny", "<b>ECMWF:</b> model europejski, dobry na kilka dni naprzód", "<b>GFS:</b> USA, raczej zgrubny", "<b>UKMO:</b> Wielka Brytania, na początku wyłączony", "<b>MOSMIX:</b> prognoza punktowa DWD dla najbliższej stacji, na początku wyłączona"])}<p><b>Przełącznikami</b> decydujesz, które modele liczą się dla Tak, Może lub Nie:</p>${li(["Dla wiatru na wysokości obowiązuje środkowa wartość wszystkich włączonych modeli. Z kilkoma jest pewniej, bo jeden odstający mniej znaczy.", "Wiatr przy ziemi i porywy pochodzą z ICON. Jeśli wyłączysz ICON, obowiązuje środkowa wartość pozostałych.", "MOSMIX liczy się tylko dla ziemi i porywów, i tylko gdy przewiduje tam więcej wiatru. Często jest surowszy.", "Deszcz, chmury i temperatura pochodzą zawsze z ICON, termika z GFS."])}<p>Pasek sięga od najsłabszego do najsilniejszego wiatru na wysokości w ciągu dnia. Tak, Może i Nie oceniają tu tylko wiatr, nie deszcz ani mgłę.</p>`],
   sun: () => ["Słońce", li(["<b>Wschód i zachód</b> dla twojego miejsca. Pomarańczowy punkt pokazuje, gdzie jest teraz słońce.", "<b>+30 min:</b> 30 minut po zachodzie słońca. Dłużej okna lotne w aplikacji nie trwają.", "<b>Zmierzch:</b> koniec zmierzchu cywilnego, potem robi się naprawdę ciemno."])],
   wolken: () => ["Chmury", `<p>Karta pokazuje niebo w przekroju: u góry chmury wysokie, na dole niskie. Liczba mówi, ile procent nieba jest zakryte.</p>${li(["<b>Niskie chmury</b> są dla ciebie najważniejsze. Ograniczają, jak wysoko możesz lecieć.", "<b>Chmury średnie i wysokie</b> prawie nie przeszkadzają, ale osłabiają termikę.", "<b>Razem</b> to nie suma, bo warstwy się nakładają.", "<b>Podstawa:</b> zgrubny szacunek nad ziemią z temperatury i punktu rosy. Pojawia się od 20 % niskich chmur i przy niskim stratusie często jest błędna. Żółty oznacza: możliwe, że bardzo nisko."])}<p>Przed startem zawsze sam spójrz w górę.</p>`],
@@ -215,9 +239,17 @@ const INFO = { // Texte hinter den Info-Knöpfen
   therm: () => ["Termika", `<p>Słońce nagrzewa ziemię, a ciepłe powietrze unosi się bąblami. Na motoparalotni czujesz to jako szarpanie, wznoszenie i opadanie.</p>${li([`${col('h0', "Spokojnie:")} prawie nic nie czuć, przyjemnie do latania z silnikiem.`, `${col('h1', "Słaba:")} od ${de(TH[0])} m/s, trochę buja.`, `${col('h2', "Umiarkowana:")} od ${de(TH[1])} m/s, wyraźnie niespokojnie, mniej przyjemnie.`, `${col('h3', "Silna:")} od ${de(TH[2])} m/s, możliwa silna turbulencja, lepiej poczekać na spokojniejsze godziny.`])}<p>Liczba to średnia. Pojedyncze kominy mogą być około dwa razy silniejsze. Obliczone z nagrzewania ziemi i wysokości wymieszanego powietrza w modelu GFS, stopnie to moja wartość orientacyjna.</p><p>Silna termika jest traktowana jako graniczna, wtedy jest najwyżej „Może”. „Najlepiej” zawsze woli spokojne godziny. Spokojnie jest zwykle wcześnie rano i wieczorem.</p><p>Także wiatr nad drzewami i wzgórzami powoduje niespokojne powietrze. To widać w „Porywy”, nie tutaj.</p>`],
   luft: () => ["Powietrze i chmury", li([`<b>Odczuwalna w locie:</b> najzimniejsza godzina z pędem powietrza, pokazywana do 10 °C.`, "<b>Różnica do punktu rosy:</b> temperatura minus punkt rosy. Im mniejsza, tym wilgotniejsze powietrze. Poniżej 2 °C może powstać mgła.", "<b>Podstawa chmur:</b> zgrubnie obliczona z różnicy do punktu rosy. Przy niskim stratusie często błędna, więc spójrz w górę.", "<b>QNH:</b> ciśnienie na poziomie morza do ustawienia wysokościomierza.", "<b>Izoterma 0 °C:</b> wysokość, od której jest mróz.", "<b>CAPE:</b> energia dla burz i silnej termiki. Poniżej 200 spokojnie, od 200 ostrożnie, powyżej 500 nielotnie."])],
   links: () => ["Sprawdź przed startem", `<p>Oba przyciski otwierają Windy dla twojego miejsca.</p>${li(["<b>Mapa wiatru:</b> wiatr w całym regionie", "<b>Radar opadów:</b> gdzie teraz pada"])}<p>Aplikacja nie sprawdza przestrzeni powietrznej ani NOTAM. Musisz to zrobić samodzielnie przed każdym lotem.</p>`],
-  set: () => ["Granice i skrzydło", `<p>Tu ustalasz, od kiedy wartość robi się żółta lub czerwona. Od tego zależą wszystkie kolory oraz Tak lub Nie.</p>${li(["<b>zielony do:</b> dotąd wszystko w porządku", "<b>żółty do:</b> dotąd granicznie, powyżej czerwony", "<b>Porywistość:</b> porywy minus średni wiatr", "<b>Prędkość własna:</b> twoja prędkość bez wiatru, raz z zamkniętymi i raz z otwartymi trymerami. Tylko dla „Twoja prędkość” i temperatury odczuwalnej, nie dla Tak lub Nie"])}<p>„Domyślne” przywraca wszystkie wartości początkowe.</p>`] };
-function info(k) { const [t, b] = INFO[k](); $('#ih').textContent = t; $('#ib').innerHTML = b; $('#info').showModal(); $('#ib').scrollTop = 0; }
-window.closeInfo = () => { for (const k of ['#info', '#pick']) if ($(k).open) { $(k).close(); return true; } return false; }; // für die Zurück-Taste
+  set: () => ["Granice i skrzydło", `<p>Tu ustalasz, od kiedy wartość robi się żółta lub czerwona. Od tego zależą wszystkie kolory oraz Tak lub Nie.</p>${li(["<b>zielony do:</b> dotąd wszystko w porządku", "<b>żółty do:</b> dotąd granicznie, powyżej czerwony", "<b>Porywistość:</b> porywy minus średni wiatr", "<b>Prędkość własna:</b> twoja prędkość bez wiatru, raz z zamkniętymi i raz z otwartymi trymerami. Tylko dla „Twoja prędkość” i temperatury odczuwalnej, nie dla Tak lub Nie"])}<p><b>Kilka skrzydeł:</b> każde skrzydło ma własne granice i prędkości. Dodaj drugie przez „Dodaj skrzydło”. Potem dotknij skrzydła, na którym latasz. Obowiązuje we wszystkich miejscach.</p><p>„Domyślne” przywraca wszystkie wartości początkowe.</p>`] };
+function info(k) { const [t, b] = INFO[k](); $('#ih').textContent = t; $('#ib').innerHTML = ul(b); $('#info').showModal(); $('#ib').scrollTop = 0; }
+// ---- Zwei Seiten: w = Wetter, e = Einstellungen
+let page = 'w'; const pageY = { w: 0, e: 0 };
+function go(p) {
+  if (p === page) { scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  pageY[page] = scrollY; page = p; $('#pw').hidden = p !== 'w'; $('#pe').hidden = p !== 'e'; document.body.classList.toggle('pe', p === 'e');
+  document.querySelectorAll('[data-pg]').forEach(b => b.dataset.pg === p ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); scrollTo(0, pageY[p]);
+}
+$('#nav').onclick = e => { const b = e.target.closest('[data-pg]'); if (b) go(b.dataset.pg); };
+window.closeInfo = () => { for (const k of ['#info', '#pick']) if ($(k).open) { $(k).close(); return true; } if (page === 'e') { go('w'); return true; } return false; }; // für die Zurück-Taste
 const RI = { therm: 'therm', alt: 'wind', gust: 'gust', spread: 'gust', ground: 'flag', rain: 'rain', storm: 'storm', vis: 'eye', cloud: 'cloud' };
 function why(d) {
   const re = reasons(d);
@@ -232,17 +264,17 @@ function air(d) { // Höhenprofil und Tempo für eine wählbare Stunde
   const T = d.rows.some(r => r.T === hour) ? hour : bestHour(d), k = d.rows.findIndex(r => r.T === T);
   const top = Math.max(LIM.alt[1] * 1.4, ...tab.flatMap(x => x[1]).filter(Boolean).map(w => w.v)), pc = v => (Math.min(Math.max(v, 0), top) / top * 100).toFixed(1);
   const chips = `<div class="hrs" role="group" aria-label="Wybierz godzinę">${d.rows.map(r => `<button data-h="${r.T}" aria-pressed="${r.T === T}"><i class="${r.tier}"></i>${hr(r.T)}</button>`).join('')}</div>`;
-  const prof = tab.map(([z, c]) => { const w = c[k]; return `<div class="pr"><span>${z} m</span><div class="tk">${w ? `<i class="f${altL(w.v, z)}" style="width:${pc(w.v)}%"></i>` : ''}</div><span class="wd">${w ? arrow(w.d) + dirN(w.d) : ''}</span><b>${w ? r0(w.v) : '–'}</b></div>`; }).join('');
-  const lim = LIM.alt.map((v, i) => `<u class="l${i}" style="left:${pc(v)}%"><s>${v}</s></u>`).join('');
-  const full = `<details class="tab"><summary>Wszystkie godziny w tabeli</summary><div class="sc"><table class="m"><tr><th>Godz.</th>${d.rows.map(r => `<th>${hr(r.T)}</th>`).join('')}</tr>${tab.map(([z, c]) => `<tr><th scope="row">${z} m</th>${c.map(w => w ? `<td class="t${altL(w.v, z)}">${arrow(w.d)}${r0(w.v)}</td>` : '<td class="tn">–</td>').join('')}</tr>`).join('')}</table></div></details>`;
-  const V = VS ? [["Trym zamkn.", VA], ["Trym otwarty", VS]] : [["Prędkość", VA]], slow = V.map(() => 999), m = V.at(-1)[1], mn = v => r0(v).toString().replace('-', '−');
-  const sp = tab.filter(x => [500, 300, 150].includes(x[0]) && x[1][k]).map(([z, c]) => `<div class="sp"><h3>${z} m</h3>${V.map(([n, v], i) => {
+  const prof = tab.map(([z, c]) => { const w = c[k]; return `<div class="pr"><span>${hgt(z)}</span><div class="tk">${w ? `<i class="f${altL(w.v, z)}" style="width:${pc(w.v)}%"></i>` : ''}</div><span class="wd">${w ? arrow(w.d) + dirN(w.d) : ''}</span><b>${w ? wv(w.v) : '–'}</b></div>`; }).join('');
+  const lim = LIM.alt.map((v, i) => `<u class="l${i}" style="left:${pc(v)}%"><s>${wl(v)}</s></u>`).join('');
+  const full = `<details class="tab"><summary>Wszystkie godziny w tabeli</summary><div class="sc"><table class="m"><tr><th>Godz.</th>${d.rows.map(r => `<th>${hr(r.T)}</th>`).join('')}</tr>${tab.map(([z, c]) => `<tr><th scope="row">${hgt(z)}</th>${c.map(w => w ? `<td class="t${altL(w.v, z)}">${arrow(w.d)}${wv(w.v)}</td>` : '<td class="tn">–</td>').join('')}</tr>`).join('')}</table></div></details>`;
+  const V = VS ? [["Trym zamkn.", VA], ["Trym otwarty", VS]] : [["Prędkość", VA]], slow = V.map(() => 999), m = V.at(-1)[1], mn = v => wv(v).replace('-', '−');
+  const sp = tab.filter(x => [500, 300, 150].includes(x[0]) && x[1][k]).map(([z, c]) => `<div class="sp"><h3>${hgt(z)}</h3>${V.map(([n, v], i) => {
     const a = v - c[k].v, l = a >= 20 ? 0 : a >= 10 ? 1 : 2; slow[i] = Math.min(slow[i], a);
-    return `<div><span>${n}</span><div class="tk"><i class="f${l}" style="width:${Math.max(0, Math.min(100, a / m * 100)).toFixed(1)}%"></i></div><b>${mn(a)}</b><em>${r0(v + c[k].v)}</em></div>`; }).join('')}</div>`).join('');
-  const slowT = slow.at(-1) <= 0 ? "Pod wiatr nie lecisz do przodu" : !VS ? `Pod wiatr co najmniej ${r0(slow[0])} km/h` : slow[0] <= 0 ? "Pod wiatr tylko z otwartymi trymerami" : `Pod wiatr ${r0(slow[0])} do ${r0(slow[1])} km/h`;
-  return `<div id="air">${fold('air', 'wind', "Wiatry na wysokości", `Najwyżej ${r0(Math.max(...shown(d).map(r => r.alt)))} km/h do ${refT()}`, 'air', `<p class="s ld">ICON w km/h, wysokość nad ziemią</p>${chips}<div class="prof"><div class="lm"><span></span><div>${lim}</div><span></span><b></b></div>${prof}</div>
-<div class="lg"><span><i class="f0"></i>do ${LIM.alt[0]}</span><span><i class="f1"></i>do ${LIM.alt[1]}</span><span><i class="f2"></i>powyżej ${LIM.alt[1]}</span><span>Na 10 m obowiązują twoje granice wiatru przy ziemi (${LIM.ground.join(" i ")}).</span><span>Strzałka pokazuje, dokąd wieje wiatr.</span></div>${d.rows[k].sh ? `<p class="sj"><b>Uskok wiatru o ${hr(T)}:00:</b> przy ziemi ${r0(d.rows[k].gi)} km/h, ${shearT(d.rows[k].sh)}.</p>` : ''}${full}`, 'sky')}
-${sp ? fold('tempo', 'speed', `Prędkość o ${hr(T)}`, slowT, 'tempo', `<p class="s ld">km/h względem ziemi, przy ${r0(VA)}${VS ? " (trymery zamknięte) i " + r0(VS) + " (trymery otwarte)" : ''} km/h prędkości własnej</p><div class="sp spk"><div><span></span><span></span><b>pod</b><em>z</em></div></div>${sp}<p class="s">Pod wiatr: zielony od 20, żółty od 10, poniżej czerwony. Przy 0 lub mniej nie posuwasz się już do przodu.</p>`) : ''}</div>`;
+    return `<div><span>${n}</span><div class="tk"><i class="f${l}" style="width:${Math.max(0, Math.min(100, a / m * 100)).toFixed(1)}%"></i></div><b>${mn(a)}</b><em>${wv(v + c[k].v)}</em></div>`; }).join('')}</div>`).join('');
+  const slowT = slow.at(-1) <= 0 ? "Pod wiatr nie lecisz do przodu" : !VS ? `Pod wiatr co najmniej ${wv(slow[0])} km/h` : slow[0] <= 0 ? "Pod wiatr tylko z otwartymi trymerami" : `Pod wiatr ${wv(slow[0])} do ${wv(slow[1])} km/h`;
+  return `<div id="air">${fold('air', 'wind', "Wiatry na wysokości", `Najwyżej ${wv(Math.max(...shown(d).map(r => r.alt)))} km/h do ${refT()}`, 'air', `<p class="s ld">ICON w km/h, wysokość nad ziemią</p>${chips}<div class="prof"><div class="lm"><span></span><div>${lim}</div><span></span><b></b></div>${prof}</div>
+<div class="lg"><span><i class="f0"></i>do ${wl(LIM.alt[0])}</span><span><i class="f1"></i>do ${wl(LIM.alt[1])}</span><span><i class="f2"></i>powyżej ${wl(LIM.alt[1])}</span><span>Na ${hgt(10)} obowiązują twoje granice wiatru przy ziemi (${LIM.ground.map(wl).join(" i ")}).</span><span>Strzałka pokazuje, dokąd wieje wiatr.</span></div>${d.rows[k].sh ? `<p class="sj"><b>Uskok wiatru o ${hr(T)}:00:</b> przy ziemi ${wv(d.rows[k].gi)} km/h, ${shearT(d.rows[k].sh)}.</p>` : ''}${full}`, 'sky')}
+${sp ? fold('tempo', 'speed', `Prędkość o ${hr(T)}`, slowT, 'tempo', `<p class="s ld">km/h względem ziemi, przy ${wv(VA)}${VS ? " (trymery zamknięte) i " + wv(VS) + " (trymery otwarte)" : ''} km/h prędkości własnej</p><div class="sp spk"><div><span></span><span></span><b>pod</b><em>z</em></div></div>${sp}<p class="s">Pod wiatr: zielony od ${wl(20)}, żółty od ${wl(10)}, poniżej czerwony. Przy 0 lub mniej nie posuwasz się już do przodu.</p>`) : ''}</div>`;
 }
 const CL = 'M8.5 19a5.5 5.5 0 0 1 .7-11 8 8 0 0 1 15 2.5A4.5 4.5 0 0 1 24 19z';
 const WX = { // Wettersymbole
@@ -268,14 +300,14 @@ function clouds(d) { // Himmel als Schnittbild: oben hohe, unten tiefe Wolken
 <tr><th scope="row"><b>Pogoda</b></th>${R.map(r => { const [k, n] = wx(r); return `<td class="wx"><svg viewBox="0 0 32 32" fill="none" role="img" aria-label="${n}">${WX[k]}</svg></td>`; }).join('')}</tr>
 ${row("Wysokie", "od 8 km", 'high')}${row("Średnie", '3–8 km', 'mid')}${row("Niskie", "do 3 km", 'low')}
 <tr><th scope="row"><b>Razem</b></th>${R.map(r => `<td class="tn"><b>${r0(r.cloud)}</b></td>`).join('')}</tr>
-<tr><th scope="row"><b>Podstawa</b>ok., metry</th>${R.map(r => `<td class="${r.probs.cloud ? 't1' : 'tn'}">${r.base == null || (r.low || 0) < 20 ? '–' : Math.round(r.base / 50) * 50}</td>`).join('')}</tr></table></div><p class="s">Zachmurzenie w procentach (ICON). Im ciemniejsze pole, tym więcej chmur. Czas lokalny.</p>`)}`;
+<tr><th scope="row"><b>Podstawa</b>ok., ${HU}</th>${R.map(r => `<td class="${r.probs.cloud ? 't1' : 'tn'}">${r.base == null || (r.low || 0) < 20 ? '–' : hn(Math.round(r.base / 50) * 50)}</td>`).join('')}</tr></table></div><p class="s">Zachmurzenie w procentach (ICON). Im ciemniejsze pole, tym więcej chmur. Czas lokalny.</p>`)}`;
 }
 function mosmix(d) { // Punktprognose neben ICON
   const R = d.rows, m = raw.mos; if (!m || !R.some(r => r.mos)) return '';
   const lv = (v, k) => v == null ? 'tn' : v <= LIM[k][0] ? 't0' : v <= LIM[k][1] ? 't1' : 't2';
   const V = R.filter(r => r.mos && r.mos.gu != null), df = V.length ? V.reduce((a, r) => a + r.mos.gu - r.gui, 0) / V.length : 0;
-  const say = !V.length ? "Nie podaje porywów" : Math.abs(df) < 3 ? "Porywy mniej więcej jak ICON" : `Porywy o ${r0(Math.abs(df))} km/h ${df > 0 ? "silniejsze" : "słabsze"} niż ICON`;
-  const row = (n, s, f) => `<tr><th scope="row"><b>${n}</b>${s}</th>${R.map(f).join('')}</tr>`, two = (n, k, l) => row(n, 'MOSMIX', r => `<td class="${lv(r.mos && r.mos[k], l)}">${r0(r.mos && r.mos[k])}</td>`) + `<tr class="vs"><th scope="row">ICON</th>${R.map(r => `<td>${r0(r[k + 'i'])}</td>`).join('')}</tr>`;
+  const say = !V.length ? "Nie podaje porywów" : Math.abs(df) < 3 ? "Porywy mniej więcej jak ICON" : `Porywy o ${wv(Math.abs(df))} km/h ${df > 0 ? "silniejsze" : "słabsze"} niż ICON`;
+  const row = (n, s, f) => `<tr><th scope="row"><b>${n}</b>${s}</th>${R.map(f).join('')}</tr>`, two = (n, k, l) => row(n, 'MOSMIX', r => `<td class="${lv(r.mos && r.mos[k], l)}">${wv(r.mos && r.mos[k])}</td>`) + `<tr class="vs"><th scope="row">ICON</th>${R.map(r => `<td>${wv(r[k + 'i'])}</td>`).join('')}</tr>`;
   return `${fold('mos', 'flag', "MOSMIX na miejscu", say, 'mos', `<p class="s ld">Najbliższa stacja pogodowa, ${m.km < 1 ? "mniej niż 1" : r0(m.km)} km stąd</p><div class="sc"><table class="m sky2"><tr><th>Godz.</th>${R.map(r => `<th>${hr(r.T)}</th>`).join('')}</tr>
 ${two("Ziemia", 'g', 'ground')}${V.length ? two("Porywy", 'gu', 'gust') : ''}${row("Deszcz", "procent", r => `<td class="tn">${r0(r.mos && r.mos.pp)}</td>`)}${row("Widoczność", 'km', r => { const v = r.mos && r.mos.vis; return `<td class="${v == null ? 'tn' : v < 1500 ? 't2' : v < 3000 ? 't1' : 'tn'}">${v == null ? '–' : v >= 10000 ? '>10' : de(v / 1000)}</td>`; })}
 </table></div><button class="btn g mb" data-m="${esc(m.id)}">Wykres na mosmix.de</button>`)}`;
@@ -291,8 +323,8 @@ function calm(d) { // ein Satz: wann ist die Luft ruhig?
 function thermik(d) {
   const R = d.rows; if (!R.some(r => r.th != null)) return '';
   const max = Math.max(3, ...R.map(r => r.th || 0));
-  return `${fold('therm', 'therm', "Termika", calm(d), 'therm', `<div class="sc"><div class="th">${R.map(r => { const l = r.th == null ? 'x' : thL(r.th); return `<div><b>${r.th == null ? '–' : de(r.th)}</b><span><i class="h${l}" style="height:${((r.th || 0) / max * 100).toFixed(0)}%"></i></span><em>${hr(r.T)}</em><small>${r.th == null || l === 0 ? '–' : Math.round(r.top / 100) * 100}</small></div>`; }).join('')}</div></div>
-<div class="lg">${THN.map((n, i) => `<span><i class="h${i}"></i>${n}${i ? ` od ${de(TH[i - 1])}` : ''}</span>`).join('')}</div><p class="s">U góry: typowe wznoszenie w m/s (GFS). Na dole: godzina i jak wysoko mniej więcej sięga termika, w metrach nad ziemią.</p>`)}`;
+  return `${fold('therm', 'therm', "Termika", calm(d), 'therm', `<div class="sc"><div class="th">${R.map(r => { const l = r.th == null ? 'x' : thL(r.th); return `<div><b>${r.th == null ? '–' : de(r.th)}</b><span><i class="h${l}" style="height:${((r.th || 0) / max * 100).toFixed(0)}%"></i></span><em>${hr(r.T)}</em><small>${r.th == null || l === 0 ? '–' : hn(Math.round(r.top / 100) * 100)}</small></div>`; }).join('')}</div></div>
+<div class="lg">${THN.map((n, i) => `<span><i class="h${i}"></i>${n}${i ? ` od ${de(TH[i - 1])}` : ''}</span>`).join('')}</div><p class="s">U góry: typowe wznoszenie w m/s (GFS). Na dole: godzina i jak wysoko mniej więcej sięga termika, w ${HU} nad ziemią.</p>`)}`;
 }
 function compare(d) {
   const ms = Object.keys(MODELS).map(m => ({ ...(d.models.find(x => x.m === m) || { m, v: '?' }), n: MODELS[m].name, by: MODELS[m].by }));
@@ -300,9 +332,9 @@ function compare(d) {
   const top = Math.max(LIM.alt[1] * 1.4, ...ms.filter(x => x.alt).map(x => x.alt[1])), pc = v => Math.min(100, v / top * 100);
   return `${fold('cmp', 'layers', "Porównanie modeli", votes(d) || "Co każdy model mówi o wietrze", 'cmp', `<p class="s ld">Tylko wiatr, ${d.k === 0 && d.v !== 'VORBEI' ? "reszta dnia" : "cały dzień"}. Paski: wiatr na ${refT()} nad ziemią</p>
 ${ms.map(x => `<div class="mo${USE.includes(x.m) ? '' : ' off'}"><div class="mt"><b>${x.n}</b><small>${x.by}</small>${x.v && x.v !== '?' ? `<em class="${x.v}">${VT[x.v]}</em>` : ''}${sw(x.m, x.n)}</div>${x.alt ? `<div class="tk">${LIM.alt.map((v, i) => `<u class="l${i}" style="left:${pc(v).toFixed(1)}%"></u>`).join('')}<i class="f${altL(x.alt[1])}" style="left:${Math.min(97, pc(x.alt[0])).toFixed(1)}%;width:${Math.max(3, pc(x.alt[1]) - pc(x.alt[0])).toFixed(1)}%"></i></div>
-<div class="mv">${x.g ? `<span>Ziemia <b>${range(x.g)}</b></span><span>Porywy <b>${range(x.gu)}</b></span>` : ''}<span>Wysokość <b>${range(x.alt)}</b></span></div>` : "<div class=\"mv\">brak danych na ten dzień</div>"}</div>`).join('')}
+<div class="mv">${x.g ? `<span>Ziemia <b>${wrange(x.g)}</b></span><span>Porywy <b>${wrange(x.gu)}</b></span>` : ''}<span>Wysokość <b>${wrange(x.alt)}</b></span></div>` : "<div class=\"mv\">brak danych na ten dzień</div>"}</div>`).join('')}
 ${raw.mos ? `<div class="mo${USE.includes('mos') ? '' : ' off'}"><div class="mt"><b>MOSMIX</b><small>Stacja DWD</small>${sw('mos', 'MOSMIX')}</div><div class="mv">Liczy się tylko dla ziemi i porywów, często surowszy</div></div>` : ''}
-<p class="s" id="um" role="status">Wszystko w km/h. Przełącznikami wybierasz, co liczy się dla Tak lub Nie. Kreski na pasku to twoje granice (${LIM.alt[0]} i ${LIM.alt[1]}).</p>`)}`;
+<p class="s" id="um" role="status">Wszystko w km/h. Przełącznikami wybierasz, co liczy się dla Tak lub Nie. Kreski na pasku to twoje granice (${wl(LIM.alt[0])} i ${wl(LIM.alt[1])}).</p>`)}`;
 }
 function sunArc(d) {
   const n = nowL(), f = (n - d.rise) / (d.sset - d.rise), on = d.k === 0 && f >= 0 && f <= 1, a = Math.PI * (1 - f), x = 160 + 130 * Math.cos(a), y = 104 - 88 * Math.sin(a);
@@ -313,11 +345,11 @@ function more(d) {
   const v = d.wins.length ? d.rows.filter(r => ['best', 'mid', 'marg'].includes(r.tier)) : d.rows, R = v.length ? v : d.rows, g = k => { const a = R.map(r => r[k]).filter(x => x != null); return a.length ? [Math.min(...a), Math.max(...a)] : null; };
   const t = g('t2'), b = g('base'), rows = [];
   const add = (i, n, s, x) => rows.push(`<div>${ico(i)}<span>${n}</span><b>${x}</b>${s ? `<small>${s}</small>` : ''}</div>`);
-  if (t) { add('temp', "Temperatura", '', range(t) + ' °C'); if (t[0] <= 10) { const c = 13.12 + .6215 * t[0] + (.3965 * t[0] - 11.37) * VA ** .16; add('wind', "Odczuwalna w locie", `przy ${r0(VA)} km/h pędu powietrza blisko ziemi`, r0(c) + ' °C'); } }
+  if (t) { add('temp', "Temperatura", '', range(t) + ' °C'); if (t[0] <= 10) { const c = 13.12 + .6215 * t[0] + (.3965 * t[0] - 11.37) * VA ** .16; add('wind', "Odczuwalna w locie", `przy ${wv(VA)} km/h pędu powietrza blisko ziemi`, r0(c) + ' °C'); } }
   const s = R.map(r => r.t2 != null && r.td != null ? r.t2 - r.td : null).filter(x => x != null); if (s.length) add('drop', "Różnica do punktu rosy", "poniżej 2 °C rośnie ryzyko mgły", de(Math.min(...s)) + ' °C');
   if (g('cloud')) add('cloud', "Chmury", "niskie chmury: " + range(g('low')) + ' %', range(g('cloud')) + ' %');
-  if (b) add('base', "Podstawa chmur", "zgrubny szacunek, niedokładny przy niskim stratusie", `~${Math.round(b[0] / 50) * 50} m`);
-  if (g('qnh')) add('gauge', 'QNH', 'hPa', range(g('qnh'))); if (g('frz')) add('snow', "Izoterma 0 °C", "nad poziomem morza", Math.round(g('frz')[0] / 50) * 50 + ' m');
+  if (b) add('base', "Podstawa chmur", "zgrubny szacunek, niedokładny przy niskim stratusie", `~${hgt(Math.round(b[0] / 50) * 50)}`);
+  if (g('qnh')) add('gauge', 'QNH', 'hPa', range(g('qnh'))); if (g('frz')) add('snow', "Izoterma 0 °C", "nad poziomem morza", hgt(Math.round(g('frz')[0] / 50) * 50));
   if (g('cape')) add('storm', 'CAPE', "Energia burzowa, od 200 ostrożnie", r0(g('cape')[1]) + ' J/kg');
   return `${fold('sun', 'sun', "Słońce", d.sset - d.rise > 23.9 * H ? "Słońce polarne, nie zachodzi" : `Wschód ${hm(d.rise)}, zachód ${hm(d.sset)}`, 'sun', `<p class="s ld">Okna lotne kończą się najpóźniej 30 min po zachodzie słońca</p>${sunArc(d)}`)}${fold('luft', 'temp', "Powietrze i chmury", [t && range(t) + ' °C', g('qnh') && 'QNH ' + range(g('qnh'))].filter(Boolean).join(', ') || "Temperatura, chmury, ciśnienie", 'luft', `<p class="s ld">${d.wins.length ? "Dla okna lotnego" : "Dla pokazanych godzin"}</p><div class="gr">${rows.join('')}</div>`)}`;
 }
@@ -329,13 +361,14 @@ document.addEventListener('click', e => { if (e.target.closest('[data-ok]')) { s
 const links = () => `<section class="links">${head('check', "Sprawdź przed startem", '', 'links')}<p class="dy"><b>Zawsze sprawdź pogodę samodzielnie.</b> Wszystkie dane w aplikacji są bez gwarancji.</p><div>${LINKS().map((l, i) => `<button data-l="${i}">${ico(LI[i])}<b>${l[0]}</b><small>${l[1]}</small></button>`).join('')}</div></section>`;
 
 function render(err) {
+  $('#fq').innerHTML = ul(refSel()); $('#eh').innerHTML = seg();
   if (fresh) { $('#msg').innerHTML = ''; $('#st').textContent = "Brak miejsca"; $('#app').innerHTML = "<section class=\"ask\"><h2>Gdzie latasz?</h2><p>Wybierz swoje startowisko. Dla niego aplikacja obliczy pogodę lotną.</p><button class=\"btn\" data-w>Wybierz miejsce</button></section>"; return; }
   let msg = err ? `<div class="warn">${err}</div>` : ''; // err kommt nur aus trouble()
   if (lost) msg += "<div class=\"warn\">Twoja przeglądarka nie zapisuje miejsca, przy następnym otwarciu zniknie. Na iPhonie: Ustawienia, Safari, wyłącz „Blokuj wszystkie cookies”.</div>";
   if (!raw) { $('#msg').innerHTML = msg; $('#st').textContent = err ? "Brak danych" : "Ładowanie …"; return; }
   const now = nowL(), L = toLocal(raw.at), age = ((window.__now || Date.now()) - raw.at) / H, old = age > 6;
   let days; try { days = evaluate(raw, now, LIM); } catch (e) { days = null; }
-  if (!days || days.every(d => d.v === '?' || d.v === 'VORBEI')) { $('#msg').innerHTML = msg + `<div class="warn">${(raw.models.icon_seamless || {}).elevation + REF > 3000 ? "Twoje miejsce leży tak wysoko, że do twojej wysokości lotu brak danych o wietrze. Wybierz niższe miejsce albo na dole w „Moje granice i moje skrzydło” przywróć wartości domyślne." : days && days.slice(1, 4).every(dark) ? "Obecnie dzień w twoim miejscu jest za krótki na okno lotne." : "Zapisane dane są za stare lub niepełne. Odśwież."}</div>`; $('#app').innerHTML = ''; $('#st').textContent = "Brak aktualnych danych"; return; }
+  if (!days || days.every(d => d.v === '?' || d.v === 'VORBEI')) { $('#msg').innerHTML = msg + `<div class="warn">${(raw.models.icon_seamless || {}).elevation + REF > 3000 ? "Twoje miejsce leży tak wysoko, że do twojej wysokości lotu brak danych o wietrze. Wybierz niższe miejsce albo w ustawieniach przy skrzydle przywróć wartości domyślne." : days && days.slice(1, 4).every(dark) ? "Obecnie dzień w twoim miejscu jest za krótki na okno lotne." : "Zapisane dane są za stare lub niepełne. Odśwież."}</div>`; $('#app').innerHTML = ''; $('#st').textContent = "Brak aktualnych danych"; return; }
   if (old) msg += `<div class="warn old">Uwaga: dane sprzed ${Math.round(age)} godz. Nie decyduj na ich podstawie, najpierw odśwież.</div>`;
   const miss = raw.failed.filter(m => USE.includes(m)).map(m => MODELS[m].name); if (raw.mosErr) miss.push('MOSMIX'); if (miss.length) msg += `<div class="warn">Nie pobrano: ${esc(miss.join(', '))}. Wynik opiera się na pozostałych źródłach.</div>`;
   $('#msg').innerHTML = msg;
@@ -343,17 +376,17 @@ function render(err) {
   last = days; tell(days);
   const d = days[sel ?? 0];
   view = d;
-  $('#app').innerHTML = duty() + alerts() + hero(d, days, old) + measured(d) + `<div class="days">${days.map(x => `<button data-d="${x.k}" aria-pressed="${x === d}">${x.k ? WD[new Date(x.day).getUTCDay()] : "Dziś"}<b>${new Date(x.day).getUTCDate()}.</b><span class="${x.v === '?' ? 'x' : x.v}">${{ JA: "Tak", VIELLEICHT: "Może", NEIN: "Nie", VORBEI: "Po czasie", '?': '?' }[x.v]}</span></button>`).join('')}</div>` + ask()
-    + `<div id="tq"><b>Podoba ci się aplikacja?</b><button data-tip="kaffee"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 11.5h1.5a2.5 2.5 0 0 1 0 5H17M8 3.5v2.5M13 3.5v2.5"/></svg>Kawa</button><button data-tip="mail"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H11l-4.5 4v-4H4zM8 9h8M8 12h5"/></svg>Opinia</button></div>`
-    + (d.rows.length ? `<button id="al" aria-expanded="${!!OPEN.length}"><span>${allT()}</span><svg class="cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>` + kpis(d) + hours(d) + why(d) + mosmix(d) + thermik(d) + clouds(d) + air(d) + compare(d) + more(d) : '') + links();
+  $('#app').innerHTML = ul(duty() + alerts() + hero(d, days, old) + measured(d) + `<div class="days">${days.map(x => `<button data-d="${x.k}" aria-pressed="${x === d}">${x.k ? WD[new Date(x.day).getUTCDay()] : "Dziś"}<b>${new Date(x.day).getUTCDate()}.</b><span class="${x.v === '?' ? 'x' : x.v}">${{ JA: "Tak", VIELLEICHT: "Może", NEIN: "Nie", VORBEI: "Po czasie", '?': '?' }[x.v]}</span></button>`).join('')}</div>` + ask() + myPlaces()
+    + (d.rows.length ? `<button id="al" aria-expanded="${!!OPEN.length}"><span>${allT()}</span><svg class="cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>` + kpis(d) + hours(d) + why(d) + mosmix(d) + thermik(d) + clouds(d) + air(d) + compare(d) + more(d) : '') + links());
   if ($('#pick').open) places();
+  if ($('#op') && OPEN.includes('orte') && !(native && native.done) && clock() - ovAt > 10 * MIN) { overview(); ovDraw(); }
 }
 document.addEventListener('click', e => {
   const iq = e.target.closest('[data-i].q-i'); if (iq) { info(iq.dataset.i); return; }
   if (e.target.id === 'info' || e.target.closest('#ix')) { closeInfo(); return; }
   const b = e.target.closest('[data-d]'), q = e.target.closest('[data-h]'), l = e.target.closest('[data-l]');
   if (q && view) {
-    const x = $('.hrs').scrollLeft, open = $('#air .tab').open; hour = +q.dataset.h; $('#air').outerHTML = air(view);
+    const x = $('.hrs').scrollLeft, open = $('#air .tab').open; hour = +q.dataset.h; $('#air').outerHTML = ul(air(view));
     $('.hrs').scrollLeft = x; $('#air .tab').open = open; $(`[data-h="${hour}"]`).focus({ preventScroll: true });
   }
   if (b) { sel = +b.dataset.d; render(''); $(`[data-d="${sel}"]`).focus({ preventScroll: true }); }
@@ -387,24 +420,53 @@ $('#nm').onchange = e => setNote({ maybe: e.target.checked }); $('#nh').onchange
 $('#nt').onclick = () => showNote(native.notify("Test: tak powiadamia Flugwetter", "Jeśli to czytasz, powiadomienia docierają na twój telefon.") ? "Wysłano testowe powiadomienie." : "Powiadomienia są zablokowane w ustawieniach telefonu.");
 $('#ne').onclick = () => native.notifySettings();
 $('#nb').onclick = () => { if (!native.addWidget()) $('#wi').hidden = false; };
+const setTxt = [...$('#set').querySelectorAll('p,label,small')].flatMap(e => [...e.childNodes]).filter(n => n.nodeType === 3 && /km\/h/.test(n.data)).map(n => [n, n.data]); // feste Texte mit Einheit
+const field = v => `data-v="${v}" data-o="${wl(v)}" value="${wl(v)}"`, num = i => i.value.trim() === i.dataset.o ? +i.dataset.v : Math.round(parseFloat(i.value.replace(',', '.')) / WUS[WU][1] * 100) / 100; // unverändert: genau der alte Wert
+let ew; // im Formular geöffneter Schirm, null: keiner
+const WINGI = '<svg class="wi" viewBox="0 0 104 84" aria-hidden="true" fill="none" stroke="currentColor"><path d="M4 30C14 2 90 2 100 30 84 19 20 19 4 30z" fill="currentColor" stroke="none"/><path d="M6 29l44 40M27 21l24 48M77 21L53 69M98 29L54 69" stroke-width="2.5"/><circle cx="52" cy="70" r="6" fill="currentColor" stroke="none"/></svg>';
+const ewing = () => wingsAll().find(w => w.id === ew);
 function limForm() {
-  $('#va').value = String(VA).replace('.', DC); $('#vs').value = VS ? String(VS).replace('.', DC) : '';
-  $('#lim').innerHTML = "<span></span><small>zielony do</small><small>żółty do</small>" + [['ground', "Wiatr przy ziemi"], ['gust', "Porywy"], ['spread', "Porywistość"], ['alt', "Wiatr wys."]].map(([k, n]) => `<span>${n}</span>` + [0, 1].map(i => `<input inputmode="numeric" aria-label="${n} ${i ? "żółty" : "zielony"} do" data-k="${k}" data-i="${i}" value="${LIM[k][i]}">`).join('')).join('');
+  const W = wingsAll(), act = wingNow().id, many = W.length > 1, f = $('#wf'), put = (i, v) => { i.dataset.v = v; i.dataset.o = i.value = v ? wl(v) : ''; };
+  if (ew === undefined) ew = W.length < 2 ? 0 : null; const w = W.find(x => x.id === ew); if (!w) ew = null;
+  setTxt.forEach(([n, t]) => { n.data = ul(t); }); f.hidden = !w; $('#set').append(f);
+  $('#wh').textContent = many ? "Dotknij skrzydła, na którym latasz. Obowiązuje we wszystkich miejscach." : "Dotknij skrzydła, aby zmienić prędkość i granice wiatru.";
+  $('#ws').innerHTML = W.map(x => { const on = x.id === act, open = x === w, cv = '<svg class="cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>', t = `${WINGI}<span><b>${esc(x.name)}</b><small>${wv(x.va)}${x.vs ? '–' + wv(x.vs) : ''} ${WUS[WU][0].replace('/', '&#47;')}</small>${many && on ? "<em>Wybrane</em>" : ''}</span>`;
+    return `<div class="wk${open ? ' on' : ''}${many && on ? ' ak' : ''}">${many ? `<div class="wr"><button class="wa" data-wa="${x.id}" aria-pressed="${on}">${t}</button><button class="we" data-wk="${x.id}" aria-expanded="${open}" aria-label="Edytuj ${esc(x.name)}"><span>Zmień</span>${cv}</button></div>` : `<button class="wa" data-wk="${x.id}" aria-expanded="${open}">${t}${cv}</button>`}</div>`; }).join('');
+  $('#wc').hidden = W.length >= 6;
+  if (!w) return; $('.wk.on').append(f); $('#wn').value = w.name; $('#wd').hidden = !w.id; $('#wd').textContent = "Usuń skrzydło"; const LIM = w.lim;
+  put($('#va'), w.va); put($('#vs'), w.vs);
+  $('#lim').innerHTML = "<span></span><small>zielony do</small><small>żółty do</small>" + [['ground', "Wiatr przy ziemi"], ['gust', "Porywy"], ['spread', "Porywistość"], ['alt', "Wiatr wys."]].map(([k, n]) => `<span>${n}</span>` + [0, 1].map(i => `<input inputmode="decimal" aria-label="${n} ${i ? "żółty" : "zielony"} do" data-k="${k}" data-i="${i}" ${field(LIM[k][i])}>`).join('')).join('');
 }
 $('#sv').onclick = () => {
-  const va = parseFloat($('#va').value.replace(',', '.')); if (!(va >= 20 && va <= 80)) { $('#le').textContent = "Wpisz prędkość własną między 20 a 80 km/h."; return; }
-  const t = $('#vs').value.trim(), vs = t ? parseFloat(t.replace(',', '.')) : 0; if (t && !(vs >= va && vs <= 90)) { $('#le').textContent = "Prędkość z otwartymi trymerami musi być co najmniej taka jak z zamkniętymi, najwyżej 90 km/h."; return; }
-  const n = { ground: [], gust: [], spread: [], alt: [] }; document.querySelectorAll('#lim input').forEach(i => { n[i.dataset.k][+i.dataset.i] = parseFloat(i.value.replace(',', '.')); });
-  if (Object.values(n).some(([a, b]) => !(a > 0 && b >= a && b <= 100))) { $('#le').textContent = "Wpisz liczby, „żółty” co najmniej tak wysoki jak „zielony”."; return; }
-  LIM = n; store.set('lim', n); VA = va; store.set('va', va); VS = vs; store.set('vs', vs); $('#le').textContent = "Zapisano."; render('');
+  const say = t => { $('#le').textContent = ul(t); }, va = num($('#va')); if (!(va >= 19.9 && va <= 80.1)) return say(`Wpisz prędkość własną między ${wl(20)} a ${wl(80)} km/h.`);
+  const vs = $('#vs').value.trim() ? num($('#vs')) : 0; if (vs !== 0 && !(vs >= va && vs <= 90.1)) return say(`Prędkość z otwartymi trymerami musi być co najmniej taka jak z zamkniętymi, najwyżej ${wl(90)} km/h.`);
+  const n = { ground: [], gust: [], spread: [], alt: [] }; document.querySelectorAll('#lim input').forEach(i => { n[i.dataset.k][+i.dataset.i] = num(i); });
+  if (Object.values(n).some(([a, b]) => !(a > 0 && b >= a && b <= 100.1))) return say("Wpisz liczby, „żółty” co najmniej tak wysoki jak „zielony”.");
+  const w = ewing(); saveWing({ id: w.id, name: $('#wn').value.trim().slice(0, 30) || w.name, lim: n, va, vs }); setWing(); limForm(); showPlace(); say("Zapisano."); render('');
 };
-$('#df').onclick = () => { LIM = DEFAULT_LIM; store.set('lim', null); VA = 38; store.set('va', null); VS = 48; store.set('vs', null); setRef(REF0); store.set('ref', null); setUse(); store.set('use', null); limForm(); $('#le').textContent = "Przywrócono wartości domyślne."; render(''); };
+$('#df').onclick = () => { const w = ewing(); if (w.id) saveWing({ ...w, lim: DEFAULT_LIM, va: 38, vs: 48 }); else for (const k of ['lim', 'va', 'vs']) store.set(k, null); setWing(); setRef(REF0); store.set('ref', null); setUse(); store.set('use', null); limForm(); $('#le').textContent = "Przywrócono wartości domyślne."; render(''); };
+const seg = () => `<div class="seg" role="group" aria-label="Jednostki"><button data-un="m" aria-pressed="${WU === 'kmh'}">km&#47;h, m</button><button data-un="air" aria-pressed="${WU === 'kn'}">kn, ft</button></div>`;
+document.addEventListener('click', e => { // Einheiten umschalten
+  const b = e.target.closest('[data-un]'); if (!b) return; const u = b.dataset.un, top = b.getBoundingClientRect().top;
+  setUnits(u); store.set('unit', u); limForm(); $('#le').textContent = ''; render(''); const n = $(`[data-un=${u}]`); n.focus({ preventScroll: true }); scrollBy(0, n.getBoundingClientRect().top - top);
+});
+$('#ws').onclick = e => { const a = e.target.closest('[data-wa]'); if (a) { store.set('wing', +a.dataset.wa); $('#le').textContent = $('#wm').textContent = ''; setWing(); limForm(); showPlace(); render(''); $(`[data-wa="${a.dataset.wa}"]`).focus({ preventScroll: true }); return; } const b = e.target.closest('[data-wk]'); if (!b) return; const id = +b.dataset.wk, y = b.getBoundingClientRect().top; ew = ew === id ? null : id; $('#le').textContent = $('#wm').textContent = ''; limForm(); const n = $(`[data-wk="${id}"]`); n.focus({ preventScroll: true }); scrollBy(0, n.getBoundingClientRect().top - y); };
+$('#wc').onclick = () => { // weiterer Schirm: startet mit den Werten des jetzigen
+  const W = wingsAll(); let nr = W.length + 1; while (W.some(w => w.name === `Skrzydło ${nr}`)) nr++; // kein Name doppelt
+  const id = Math.max(...W.map(w => w.id)) + 1; saveWing({ ...wingNow(), id, name: `Skrzydło ${nr}` }); ew = id; limForm(); showPlace(); render(''); $('#wm').textContent = '';
+  $('#le').textContent = "Dodano nowe skrzydło. Nadaj mu nazwę i dopasuj wartości."; $('#wn').focus(); $('#wn').select();
+};
+$('#wd').onclick = e => { // zweimal tippen; war er ausgewählt, gilt wieder der erste
+  if (!ew) return; if (e.target.textContent === "Usuń skrzydło") { e.target.textContent = "Na pewno usunąć?"; return; }
+  const id = ew; store.set('wings', (store.get('wings') || []).filter(w => w.id !== id));
+  if (store.get('wing') === id) store.set('wing', 0); ew = undefined; setWing(); limForm(); showPlace(); render(''); $('#wm').textContent = "Skrzydło usunięte.";
+};
 window.onAppResume = () => { showNote(); if (takeShared() || fresh) return; if (!raw || Date.now() - raw.at > 20 * MIN) { sel = null; load(); } render(''); };
 
 // ---- Ort wählen
 const f5 = v => String(Math.round(v * 1e5) / 1e5), fmt = p => `${de(p.lat, 4)} / ${de(p.lon, 4)}`;
 let map = null, pin = null, draft = null;
-function showPlace() { $('#pn').textContent = fresh ? "Brak miejsca" : place.name; $('#pc').textContent = fresh ? "Dla całej Europy, najdokładniej w Niemczech i krajach sąsiednich" : fmt(place); $('#pb em').textContent = fresh ? "Wybierz miejsce" : "Zmień miejsce"; }
+function showPlace() { $('#pn').textContent = fresh ? "Brak miejsca" : place.name; $('#pc').textContent = fresh ? "Dla całej Europy, najdokładniej w Niemczech i krajach sąsiednich" : fmt(place) + (wingsAll().length > 1 ? ', ' + wingNow().name : ''); $('#pb em').textContent = fresh ? "Wybierz miejsce" : "Zmień miejsce"; }
 document.addEventListener('click', e => { if (e.target.closest('[data-w]')) openPick(); });
 // ---- Meine Plätze: heute und morgen für alle gespeicherten Orte
 const OV = new Map(), pk = p => f5(p.lat) + ',' + f5(p.lon), clock = () => window.__now || Date.now();
@@ -414,8 +476,21 @@ const ovOk = p => { const e = OV.get(pk(p)); return e && clock() - e.at < H && (
 function ovDays(p) {
   if (samePlace(p, place)) return last;
   const e = ovOk(p) && OV.get(pk(p)); if (!e) return null;
-  try { return withPlace(p, e.tz, () => evaluate(e, nowL(), LIM)); } catch { return null; }
+  try { return withPlace(p, e.tz, () => evaluate(e, nowL(), wingNow().lim)); } catch { return null; }
 }
+let ovAt = 0; // letzte Abfrage der Übersicht
+function ovRows() {
+  return (store.get('places') || []).map((p, i) => {
+    const d = ovDays(p), cur = samePlace(p, place), em = k => { const v = d && d[k] && d[k].v !== '?' ? d[k].v : ''; return `<em class="${v || 'x'}">${{ JA: "Tak", VIELLEICHT: "Może", NEIN: "Nie", VORBEI: "Po czasie" }[v] || (!d && (cur ? busy : ovJob) ? '…' : '–')}</em>`; };
+    const w = (d || []).slice(0, 2).filter(x => x.wins.length).map(x => `${x.k ? "Jutro" : "Dziś"} ${when(x)}`);
+    return `<button data-op="${i}"${cur ? ' aria-current="true"' : ''}><b>${esc(p.name)}${w.map(x => `<small>${x}</small>`).join('')}</b>${em(0)}${em(1)}</button>`; }).join('');
+}
+function ovDraw() { const o = $('#op'); if (o) o.innerHTML = ovRows(); }
+function myPlaces() { // Übersicht auf der Hauptseite, ab zwei Plätzen
+  const n = (store.get('places') || []).length; if (n < 2) return '';
+  return fold('orte', 'map', "Moje miejsca", `Miejsca: ${n}, porównanie dziś i jutro`, 'orte', `<div class="ol"><div class="plh"><span></span><span>Dziś</span><span>Jutro</span></div><div id="op">${ovRows()}</div></div>`);
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-op]'); if (!b) return; const p = (store.get('places') || [])[b.dataset.op]; if (p && !samePlace(p, place)) { usePlace(p); scrollTo(0, 0); } });
 let edit = false, gone = null; // Orte löschen: Modus und zuletzt gelöschter Ort {p, i}
 function places(ps = store.get('places') || []) {
   const show = ps.length > 1 || (ps.length === 1 && (fresh || !samePlace(ps[0], place))) || !!gone; $('#pl').hidden = !show; if (!show) return;
@@ -439,7 +514,7 @@ function places(ps = store.get('places') || []) {
 }
 function overview() { // alle Plätze in einer Abfrage je Modell
   if (ovJob) return; const todo = (store.get('places') || []).filter(p => (fresh || !samePlace(p, place)) && !ovOk(p)); if (!todo.length) return;
-  const at = clock(), got = todo.map(() => ({ at, models: {}, failed: [], mos: null, mosDone: false, tz: null }));
+  const at = ovAt = clock(), got = todo.map(() => ({ at, models: {}, failed: [], mos: null, mosDone: false, tz: null }));
   const all = { lat: todo.map(p => f5(p.lat)).join(','), lon: todo.map(p => f5(p.lon)).join(',') };
   ovJob = (async () => {
     await Promise.all(Object.keys(MODELS).map(async m => {
@@ -451,14 +526,14 @@ function overview() { // alle Plätze in einer Abfrage je Modell
       try { const s = mosPick(JSON.parse(await net(withPlace(p, null, mosSources))).sources, ic.elevation ?? 140, at); if (s) { const w = JSON.parse(await net(mosUrl(s.src, at))).weather; g.mos = withPlace(p, g.tz, () => ({ id: s.id, km: s.km, rows: mosRows(w, s.src) })); } } catch { } // ohne Station zählen die Modelle allein
     }))]);
     todo.forEach((p, i) => { got[i].mosDone = USE.includes('mos'); if (got[i].models.icon_seamless) OV.set(pk(p), got[i]); });
-  })().catch(() => { }).then(() => { ovJob = null; if ($('#pick').open) places(); });
+  })().catch(() => { }).then(() => { ovJob = null; if ($('#pick').open) places(); ovDraw(); });
 }
 function usePlace(p) {
   const first = fresh; fresh = false;
   const known = (store.get('places') || []).find(x => samePlace(x, p));
   place = { lat: +f5(p.lat), lon: +f5(p.lon), dirs: p.dirs || (known && known.dirs) || [], name: (p.name || '').trim().slice(0, 40) || "Mój znacznik" };
   const all = [place, ...(store.get('places') || []).filter(x => !samePlace(x, place))].slice(0, 6);
-  store.set('place', place); store.set('places', all); lost = !store.get('place'); showPlace();
+  store.set('place', place); store.set('places', all); lost = !store.get('place'); setWing(); limForm(); showPlace();
   if (!first && raw && samePlace(raw.loc || HOME, place)) { render(''); return; }
   if (raw && raw.loc) OV.set(pk(raw.loc), { ...raw, mosDone: !raw.mosErr }); // für die Übersicht aufheben
   setPlace(place.lat, place.lon); raw = null; sel = null; hour = null; $('#app').innerHTML = ''; busy = false; last = null; tell(null); render(''); load();
@@ -499,12 +574,21 @@ window.onLocate = (lat, lon, acc, err) => {
 };
 $('#lo').hidden = !(native && native.locate);
 $('#lo').onclick = () => { seek = { draft }; seeking(true); $('#pm').textContent = ''; native.locate(); };
+const PLATZ = /(?:segel|sonder|verkehrs)?(?:flugplatz|fluggelände|flugplätze|flughafen|landeplatz|startplatz)|airfield|airport|aérodrome|aéroport|lotnisko|letiště|aeroporto|aviosuperficie/i;
+async function osm(q) { // Ortssuche bei OpenStreetMap, Flugplätze zuerst
+  const j = JSON.parse(await net(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&addressdetails=1&accept-language=${LANG}&q=${encodeURIComponent(q)}`)), air = x => x.category === 'aeroway' || x.type === 'aerodrome';
+  return j.filter(x => x.lat && x.lon).sort((x, y) => air(y) - air(x)).slice(0, 6).map(x => { const d = x.address || {}, n = x.name || String(x.display_name || '').split(',')[0]; return { name: n, latitude: +x.lat, longitude: +x.lon, admin2: [d.village || d.town || d.city].find(v => v && v !== n), admin1: d.state, country: d.country }; });
+}
 async function search(q) {
   q = q.trim(); if (!q) return; $('#pm').textContent = '';
   const c = parseCoords(q); if (c) { setDraft(c, '', true); $('#sr').innerHTML = ''; return; }
   if (/https?:\/\//.test(q)) { fromLink(q); return; }
   try {
-    const j = JSON.parse(await net(`https://geocoding-api.open-meteo.com/v1/search?count=6&language=${LANG}&name=${encodeURIComponent(q)}`)), a = j.results || [];
+    const om = async n => JSON.parse(await net(`https://geocoding-api.open-meteo.com/v1/search?count=6&language=${LANG}&name=${encodeURIComponent(n)}`)).results || [];
+    let a = PLATZ.test(q) ? [] : await om(q), off = false; // Flugplätze kennt nur OpenStreetMap
+    if (!a.length) try { a = await osm(q); } catch { off = true; }
+    const kurz = q.replace(PLATZ, ' ').trim(); if (!a.length && kurz) { a = await om(kurz); if (a.length && kurz !== q) $('#pm').textContent = "Nie znaleziono lotniska. Wybierz miejscowość i przesuń znacznik na swoje miejsce."; }
+    if (!a.length && off) throw Error('OpenStreetMap');
     $('#sr').innerHTML = a.map((x, i) => `<button data-s="${i}"><b>${esc(x.name)}</b><small>${esc([x.admin3 || x.admin2, x.admin1, x.country].filter(Boolean).join(', '))}</small></button>`).join('');
     $('#sr').onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; const x = a[b.dataset.s]; $('#sr').innerHTML = ''; $('#sq').blur(); setDraft({ lat: x.latitude, lon: x.longitude }, x.name, true); };
     if (!a.length) $('#pm').textContent = "Nie znaleziono miejsca. Dotknij zamiast tego mapy.";
@@ -531,7 +615,7 @@ $('#pu').onclick = take;
   $('#pu').addEventListener('touchend', e => { const p = t0 && at(e); if (p && Math.hypot(p[0] - t0[0], p[1] - t0[1]) < 12) { e.preventDefault(); take(); } t0 = null; }); }
 $('#gm').onclick = () => { const u = !draft ? 'https://www.google.com/maps' : `https://www.google.com/maps/search/?api=1&query=${f5(draft.lat)}%2C${f5(draft.lon)}`; native ? native.open(u) : window.open(u, '_blank', 'noopener'); };
 
-LIM = store.get('lim') || DEFAULT_LIM; VA = store.get('va') || 38; VS = vsOf(store.get('vs')); setRef(store.get('ref')); setUse(store.get('use')); raw = store.get('raw'); place = store.get('place');
-fresh = !place; place = place || HOME;
+setUnits(store.get('unit')); setRef(store.get('ref')); setUse(store.get('use')); raw = store.get('raw'); place = store.get('place');
+fresh = !place; place = place || HOME; setWing();
 if (raw && !samePlace(raw.loc || HOME, place)) raw = null;
 setPlace(place.lat, place.lon, raw && raw.tz); limForm(); showPlace(); showNote(); render(''); if (!takeShared()) load();

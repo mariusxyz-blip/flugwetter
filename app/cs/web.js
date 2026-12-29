@@ -14,7 +14,7 @@ if (!native) {
     };
   }
   // Neu laden holt immer die neueste Fassung (sw.js)
-  $('#uv').hidden = false; $('#uv').textContent = `Verze ${VERSION}, znovu načíst`; $('#uv').onclick = () => location.reload();
+  $('#uv').hidden = false; $('#uv').textContent = "Znovu načíst"; $('#uv').onclick = () => location.reload();
   // Der Browser darf Kurzlinks von Google Maps nicht auflösen, Koordinaten gehen immer
   $('.gd p').textContent = "Podrž tam prst na daném místě a zkopíruj souřadnice. Potom je vlož sem nahoru do pole hledání.";
   INFO.home = () => ["Jako aplikace na iPhonu", `<p>Nejdřív přidej Flugwetter na plochu a místo zvol <b>až tam</b>. Safari a aplikace si místa pamatují odděleně.</p>${li(["<b>1.</b> V Safari klepni na <b>Sdílet</b> (čtverec se šipkou nahoru). Pokud ho nevidíš, klepni nejdřív na tři tečky.", "<b>2.</b> Zvol <b>Přidat na plochu</b>. Někdy je třeba posunout dolů nebo klepnout na „Více“.", "<b>3.</b> Klepni na <b>Přidat</b> a otevři Flugwetter novou ikonou."])}<p>Widget a oznámení jsou jen v aplikaci pro Android.</p>`];
