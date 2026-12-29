@@ -1,6 +1,6 @@
 // Sprache: gespeicherte Wahl, sonst die des Handys (sonst Englisch). Wer die App schon vorher hatte, bleibt bei Deutsch. Gibt es die gespeicherte Sprache nicht mehr, gilt die des Handys.
 // Deutsch ist das Original, die Ordner der anderen Sprachen erzeugt tools/sprachen.js.
-const LANGS = { de: 'Deutsch', en: 'English', fr: 'Français', pl: 'Polski', cs: 'Čeština' };
+const LANGS = { de: 'Deutsch', en: 'English', fr: 'Français', it: 'Italiano', pl: 'Polski', cs: 'Čeština' };
 const LANG = (() => {
   const A = window.Android, get = k => { let v = ''; try { v = A && A.kept ? A.kept(k) : ''; v = v || localStorage.getItem(k) || ''; } catch { } return v.replace(/^"|"$/g, ''); };
   const n = /^lang:(..)$/.exec(window.name); if (n) window.name = ''; // gerade umgeschaltet: localStorage kann nach dem Neuladen kurz veraltet sein
