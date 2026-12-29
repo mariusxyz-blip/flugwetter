@@ -15,8 +15,6 @@ if (!native) {
   }
   // Der Browser darf Kurzlinks von Google Maps nicht auflösen, Koordinaten gehen immer
   $('.gd p').textContent = 'Dort lange auf die Stelle tippen und die Koordinaten kopieren. Dann hier oben in das Suchfeld einfügen.';
-  const ds = INFO.ds;
-  INFO.ds = () => { const [t, b] = ds(); return [t, b.replace('Beim Deinstallieren werden sie gelöscht.', 'Löschst du die App vom Home-Bildschirm oder die Websitedaten in Safari, sind sie weg.').replace(' Mit Widget oder Meldungen passiert das auch im Hintergrund.', '').replace(' Teilst du einen Kurzlink aus Google Maps, ruft die App ihn bei Google ab.', '').replace(/<li><b>Neue Versionen:.*?<\/li>/, '').replace('Alle diese Dienste sehen', 'Alle diese Dienste und der Anbieter, bei dem diese Seite liegt, sehen')]; };
   INFO.home = () => ['Als App aufs iPhone', `<p>Lege Flugwetter zuerst auf den Home-Bildschirm und wähle deinen Ort <b>danach dort</b>. Safari und die App merken sich Orte getrennt.</p>${li(['<b>1.</b> Tippe in Safari auf <b>Teilen</b> (Quadrat mit Pfeil nach oben). Siehst du es nicht, tippe zuerst auf die drei Punkte.', '<b>2.</b> Wähle <b>Zum Home-Bildschirm</b>. Eventuell musst du nach unten wischen oder auf „Mehr“ tippen.', '<b>3.</b> Tippe auf <b>Hinzufügen</b> und öffne Flugwetter über das neue Symbol.'])}<p>Widget und Meldungen gibt es nur in der Android-App.</p>`];
   if (ios && !home) {
     const b = document.createElement('button'); b.id = 'hm'; b.innerHTML = '<span><b>Als App aufs iPhone</b>So legst du Flugwetter auf den Home-Bildschirm</span>'; b.onclick = () => info('home'); $('#pb').before(b);

@@ -1,0 +1,13 @@
+// Sprache: gespeicherte Wahl, sonst die des Handys (sonst Englisch). Wer die App schon vorher hatte, bleibt bei Deutsch.
+// Deutsch ist das Original, die Ordner en, it und es erzeugt tools/sprachen.js.
+const LANGS = { de: 'Deutsch', en: 'English', it: 'Italiano', es: 'Español' };
+const LANG = (() => {
+  const A = window.Android, get = k => { let v = ''; try { v = A && A.kept ? A.kept(k) : ''; v = v || localStorage.getItem(k) || ''; } catch { } return v.replace(/^"|"$/g, ''); };
+  const n = /^lang:(..)$/.exec(window.name); if (n) window.name = ''; // gerade umgeschaltet: localStorage kann nach dem Neuladen kurz veraltet sein
+  let l = n ? n[1] : get('lang'); if (LANGS[l] && !n) return l;
+  if (!LANGS[l]) l = get('place') ? 'de' : (navigator.language || 'en').slice(0, 2).toLowerCase(); if (!LANGS[l]) l = 'en';
+  try { localStorage.setItem('lang', JSON.stringify(l)); if (A && A.keep) A.keep('lang', JSON.stringify(l)); } catch { }
+  return l;
+})();
+document.documentElement.lang = LANG;
+for (const f of [...(LANG === 'de' ? [] : ['html']), ...document.currentScript.dataset.js.split(' ')]) document.write(`<script src="${LANG === 'de' ? '' : LANG + '/'}${f}.js"><\/script>`);

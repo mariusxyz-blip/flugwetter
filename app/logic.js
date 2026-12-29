@@ -55,8 +55,9 @@ function nowPick(j, elev) { // null: keine Station mit Winddaten in vergleichbar
   const gu = [w.wind_gust_speed_10, w.wind_gust_speed_30, w.wind_gust_speed_60].filter(x => x != null);
   return { at, g: w.wind_speed_10, gu: gu.length ? Math.max(...gu) : null, d: w.wind_direction_10, name: String(s.station_name || 'Station'), km: s.distance / 1000, dz };
 }
+const DWL = typeof LANG === 'undefined' || LANG === 'de' ? 'de' : 'en'; // der DWD warnt auf Deutsch und Englisch
 const SEV = { minor: 0, moderate: 1, severe: 2, extreme: 2 };
-const alertPick = j => { if (!j || !Array.isArray(j.alerts)) throw Error('Antwort unbrauchbar'); return j.alerts.filter(a => a.category !== 'health').map(a => ({ e: String(a.event_de || 'Wetterwarnung'), t: String(a.description_de || '').slice(0, 500), s: SEV[a.severity] ?? 1, a: Date.parse(a.onset || a.effective), b: a.expires ? Date.parse(a.expires) : null })).sort((x, y) => y.s - x.s || x.a - y.a); };
+const alertPick = j => { if (!j || !Array.isArray(j.alerts)) throw Error('Antwort unbrauchbar'); return j.alerts.filter(a => a.category !== 'health').map(a => ({ e: String(a['event_' + DWL] || a.event_de || 'Wetterwarnung'), t: String(a['description_' + DWL] || a.description_de || '').slice(0, 500), s: SEV[a.severity] ?? 1, a: Date.parse(a.onset || a.effective), b: a.expires ? Date.parse(a.expires) : null })).sort((x, y) => y.s - x.s || x.a - y.a); };
 // Vergleich Messung und ICON für jetzt: 1 stärker, -1 schwächer, 0 passt, null nicht vergleichbar
 function nowCheck(m, raw, ms) {
   const h = raw.models.icon_seamless.hourly, t = toLocal(ms), k = h.time.findIndex(x => parseT(x) === Math.floor(t / H) * H); if (k < 0 || Math.abs(m.dz) > 150) return null;
@@ -235,10 +236,10 @@ function spans(ts) {
   for (const t of ts) { const x = hr(t), l = out[out.length - 1]; if (l && x === l[1] + 1) l[1] = x; else out.push([x, x]); }
   return out.map(([a, b]) => `${a}–${b + 1}`).join(', ') + ' Uhr';
 }
-const DIRS = ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'], dirN = d => d == null ? '' : DIRS[Math.round(d / 45) % 8];
+const DIRS = ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'], DIRT = 'N NO O SO S SW W NW'.split(' '), dirK = d => DIRS[Math.round(d / 45) % 8], dirN = d => d == null ? '' : DIRT[Math.round(d / 45) % 8]; // DIRS wird gespeichert, DIRT angezeigt
 const inWin = d => d.wins.length ? d.rows.filter(r => ['best', 'mid', 'marg'].includes(r.tier)) : [];
 // Stunden, in denen der Wind nicht zum Platz passt. dirs: erlaubte Richtungen, leer = egal; unter 4 km/h spielt die Richtung keine Rolle
-const wrongDir = (r, dirs) => !!(dirs && dirs.length) && r.dir != null && r.g >= 4 && !dirs.includes(dirN(r.dir));
+const wrongDir = (r, dirs) => !!(dirs && dirs.length) && r.dir != null && r.g >= 4 && !dirs.includes(dirK(r.dir));
 function misfit(d, dirs) {
   const W = inWin(d), bad = W.filter(r => wrongDir(r, dirs)); if (!bad.length) return null;
   return { from: [...new Set(bad.map(r => dirN(r.dir)))].join('/'), all: bad.length === W.length, when: bad.length === W.length ? '' : spans(bad.map(r => r.T)) };
