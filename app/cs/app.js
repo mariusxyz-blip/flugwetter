@@ -37,7 +37,7 @@ function trouble(m) {
   clearTimeout(timer); if (!lim && again < 5) { again++; timer = setTimeout(() => { if (!document.hidden) load(); }, 60e3); }
   return `<b>Nová data se nepodařilo načíst.</b> ${off ? "Právě nemáš připojení k internetu." : lim ? "Služba Open-Meteo dnes z tvého připojení nepřijímá další dotazy, denní limit je vyčerpán. Přepni mezi Wi-Fi a mobilními daty nebo to zkus zítra." : "Služba Open-Meteo je právě nedostupná. S tvým místem to nesouvisí. Aplikace to sama zkouší dál. Pokud to trvá déle, přepni mezi Wi-Fi a mobilními daty a na chvíli vypni VPN nebo blokování reklam."}<button class="btn" data-r>Zkusit znovu</button><small>Technicky: ${esc(String(m).slice(0, 120))}</small>`;
 }
-let place = HOME, gen = 0, fresh = false; // fresh: noch kein Ort gewählt
+let place = HOME, gen = 0, fresh = false, lost = false; // fresh: noch kein Ort gewählt; lost: der Browser speichert nichts
 const samePlace = (a, b) => Math.abs(a.lat - b.lat) < 5e-4 && Math.abs(a.lon - b.lon) < 5e-4;
 async function load() {
   if (fresh) { if (native && native.done) native.done(false); else if (!$('#pick').open) openPick(); return; }
@@ -331,6 +331,7 @@ const links = () => `<section class="links">${head('check', "Zkontrolovat před 
 function render(err) {
   if (fresh) { $('#msg').innerHTML = ''; $('#st').textContent = "Chybí místo"; $('#app').innerHTML = "<section class=\"ask\"><h2>Kde létáš?</h2><p>Zvol svoje startoviště. Pro něj aplikace vypočítá letové počasí.</p><button class=\"btn\" data-w>Zvolit místo</button></section>"; return; }
   let msg = err ? `<div class="warn">${err}</div>` : ''; // err kommt nur aus trouble()
+  if (lost) msg += "<div class=\"warn\">Tvůj prohlížeč místo neukládá, při dalším otevření zmizí. Na iPhonu: Nastavení, Safari, vypni „Blokovat všechny cookies“.</div>";
   if (!raw) { $('#msg').innerHTML = msg; $('#st').textContent = err ? "Žádná data" : "Načítání …"; return; }
   const now = nowL(), L = toLocal(raw.at), age = ((window.__now || Date.now()) - raw.at) / H, old = age > 6;
   let days; try { days = evaluate(raw, now, LIM); } catch (e) { days = null; }
@@ -457,7 +458,7 @@ function usePlace(p) {
   const known = (store.get('places') || []).find(x => samePlace(x, p));
   place = { lat: +f5(p.lat), lon: +f5(p.lon), dirs: p.dirs || (known && known.dirs) || [], name: (p.name || '').trim().slice(0, 40) || "Moje značka" };
   const all = [place, ...(store.get('places') || []).filter(x => !samePlace(x, place))].slice(0, 6);
-  store.set('place', place); store.set('places', all); showPlace();
+  store.set('place', place); store.set('places', all); lost = !store.get('place'); showPlace();
   if (!first && raw && samePlace(raw.loc || HOME, place)) { render(''); return; }
   if (raw && raw.loc) OV.set(pk(raw.loc), { ...raw, mosDone: !raw.mosErr }); // für die Übersicht aufheben
   setPlace(place.lat, place.lon); raw = null; sel = null; hour = null; $('#app').innerHTML = ''; busy = false; last = null; tell(null); render(''); load();
@@ -471,7 +472,7 @@ $('#dw').onclick = e => { const b = e.target.closest('[data-w8]'); if (!b) retur
 function setDraft(p, name, move) {
   const k = (store.get('places') || []).find(x => samePlace(x, p)), near = draft && Math.hypot(draft.lat - p.lat, (draft.lon - p.lon) * .65) < .02; // Markierung nur zurechtgeschoben: Richtungen behalten
   ddirs = p.dirs || (k && k.dirs) || (near ? ddirs : []); showDirs(); $('#pu').textContent = !fresh && samePlace(p, place) ? "Uložit" : "Použít toto místo";
-  draft = { lat: p.lat, lon: p.lon }; $('#dn').value = name || ''; $('#dc').textContent = fmt(draft); $('#pu').disabled = false;
+  draft = { lat: p.lat, lon: p.lon }; $('#dn').value = name || ''; $('#dc').textContent = fmt(draft); $('#pu').setAttribute('aria-disabled', 'false');
   if (pin) { pin.setLatLng([p.lat, p.lon]); if (!map.hasLayer(pin)) pin.addTo(map); } if (map && move) map.setView([p.lat, p.lon], Math.max(map.getZoom(), 12));
   if (!name) { const d = draft; $('#dn').placeholder = "Hledání názvu …"; nameOf(p).then(n => { if (draft !== d) return; $('#dn').placeholder = "Moje značka"; if (!$('#dn').value) $('#dn').value = n; }); }
 }
@@ -486,7 +487,7 @@ function openPick(msg) {
   }
   if (map) { map.invalidateSize(); if (fresh) { map.setView([49.6, 11.5], 5); pin.remove(); } else map.setView([place.lat, place.lon], 12); }
   draft = null; ddirs = []; showDirs();
-  if (fresh) { $('#pu').textContent = "Použít toto místo"; $('#dn').value = ''; $('#dn').placeholder = "Název místa"; $('#dc').textContent = "zatím žádné"; $('#pu').disabled = true; $('#pm').textContent = msg || ''; $('#ps').hidden = false; } else { $('#ps').hidden = true; setDraft(place, place.name); }
+  if (fresh) { $('#pu').textContent = "Použít toto místo"; $('#dn').value = ''; $('#dn').placeholder = "Název místa"; $('#dc').textContent = "zatím žádné"; $('#pu').setAttribute('aria-disabled', 'true'); $('#pm').textContent = msg || ''; $('#ps').hidden = false; } else { $('#ps').hidden = true; setDraft(place, place.name); }
   edit = false; gone = null; overview(); places(); $('#pick').scrollTop = 0;
 }
 let seek = null; // laufende Standortsuche: die Markierung zu Beginn
@@ -519,7 +520,15 @@ async function fromLink(text) { // geteilter Text aus Google Maps
 function takeShared() { const t = native && native.takeShared ? native.takeShared() : ''; if (!t) return false; const c = parseCoords(t); render(''); if (c && !/https?:/.test(t)) nameOf(c).then(n => usePlace({ ...c, name: n })); else fromLink(t); return true; }
 $('#pb').onclick = () => openPick(); $('#px').onclick = () => $('#pick').close();
 $('#sf').onsubmit = e => { e.preventDefault(); search($('#sq').value); };
-$('#pu').onclick = () => { $('#pick').close(); usePlace({ ...draft, dirs: ddirs, name: $('#dn').value }); };
+// Nicht mit disabled gesperrt und zusätzlich per touchend: ältere iPhones verschlucken sonst den Klick, etwa wenn gerade die Tastatur zugeht
+function take() {
+  if (!$('#pick').open) return; if (!draft) { $('#pm').textContent = "Nejdřív vyhledej místo nebo klepni do mapy."; $('#pick').scrollTop = 0; return; }
+  const p = { ...draft, dirs: ddirs, name: $('#dn').value }; $('#dn').blur(); $('#pick').close(); usePlace(p);
+}
+$('#pu').onclick = take;
+{ let t0 = null; const at = e => { const t = e.changedTouches[0]; return [t.clientX, t.clientY]; };
+  $('#pu').addEventListener('touchstart', e => { t0 = e.touches.length === 1 ? at(e) : null; }, { passive: true });
+  $('#pu').addEventListener('touchend', e => { const p = t0 && at(e); if (p && Math.hypot(p[0] - t0[0], p[1] - t0[1]) < 12) { e.preventDefault(); take(); } t0 = null; }); }
 $('#gm').onclick = () => { const u = !draft ? 'https://www.google.com/maps' : `https://www.google.com/maps/search/?api=1&query=${f5(draft.lat)}%2C${f5(draft.lon)}`; native ? native.open(u) : window.open(u, '_blank', 'noopener'); };
 
 LIM = store.get('lim') || DEFAULT_LIM; VA = store.get('va') || 38; VS = vsOf(store.get('vs')); setRef(store.get('ref')); setUse(store.get('use')); raw = store.get('raw'); place = store.get('place');
