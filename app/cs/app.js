@@ -1,0 +1,528 @@
+const $ = s => document.querySelector(s), native = window.Android;
+let raw = null, sel = null, hour = null, view = null, // view: angezeigter Tag
+  busy = false, LIM = DEFAULT_LIM, VA = 38, VS = 48; // Eigengeschwindigkeit km/h, Trimmer zu und offen (Schätzwerte, einstellbar); VS 0: nur ein Tempo
+const vsOf = v => v ?? Math.min(VA + 10, 90);
+// Der Browser schreibt localStorage erst nach einigen Sekunden auf die Platte. Einstellungen sichert deshalb Android sofort; raw (Wetterdaten) ist ersetzbar.
+const safe = k => k !== 'raw' && native && native.keep;
+const store = {
+  get(k) { try { const n = safe(k) ? native.kept(k) : ''; return JSON.parse(n || localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { const j = JSON.stringify(v); if (safe(k)) native.keep(k, j); try { localStorage.setItem(k, j); } catch { } }
+};
+for (const k of ['place', 'places', 'lim', 'va', 'vs', 'ref', 'use', 'open', 'ok', 'note', 'sent', 'lang']) try { const j = localStorage.getItem(k); if (j && safe(k) && !native.kept(k)) native.keep(k, j); } catch { }
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const WD = ["Ne", "Po", "Út", "St", "Čt", "Pá", "So"], WDL = ["Neděle", "Pondělí", "Úterý", "Středa", "Čtvrtek", "Pátek", "Sobota"];
+const nowL = () => toLocal(window.__now || Date.now());
+const r0 = v => v == null ? '–' : Math.round(v), kn = v => Math.round(v / 1.852), DC = LANG === 'en' ? '.' : ',', de = (v, n = 1) => v.toFixed(n).replace('.', DC);
+const arrow = d => d == null ? '' : `<svg class="ar" viewBox="0 0 16 16" role="img" aria-label="z ${dirN(d)}" style="transform:rotate(${Math.round(d + 180)}deg)"><path d="M8 1l4 6H9.2v8H6.8V7H4z" fill="currentColor"/></svg>`;
+const range = a => a ? (r0(a[0]) === r0(a[1]) ? r0(a[1]) : `${r0(a[0])}–${r0(a[1])}`) : '–';
+
+// ---- Netz: läuft über Android; im Browser per fetch
+let seq = 0; const pend = {};
+window.onNet = (id, ok, body) => { const p = pend[id]; delete pend[id]; if (p) ok ? p[0](body) : p[1](Error(body)); };
+function net(url) {
+  if (native) return new Promise((a, b) => { const id = ++seq; pend[id] = [a, b]; native.get(id, url); });
+  return fetch(url).then(r => r.ok ? r.text() : Promise.reject(Error('HTTP ' + r.status)));
+}
+// Kurze Aussetzer überbrücken: mehrere Versuche mit Pause, außer bei klaren Absagen
+async function pull(url) {
+  const t = Date.now(), W = window.__retry || [3e3, 8e3];
+  for (let n = 0; ; n++) try { return await net(url); } catch (e) {
+    if (n >= W.length || /HTTP 4|keine Internet/.test(e.message) || Date.now() - t > 35e3) throw e;
+    await new Promise(r => setTimeout(r, W[n]));
+  }
+}
+let again = 0, timer = 0; // selbst neu versuchen, solange die App offen ist
+function trouble(m) {
+  const off = /keine Internet/.test(m) || navigator.onLine === false, lim = /429/.test(m);
+  clearTimeout(timer); if (!lim && again < 5) { again++; timer = setTimeout(() => { if (!document.hidden) load(); }, 60e3); }
+  return `<b>Nová data se nepodařilo načíst.</b> ${off ? "Právě nemáš připojení k internetu." : lim ? "Služba Open-Meteo dnes z tvého připojení nepřijímá další dotazy, denní limit je vyčerpán. Přepni mezi Wi-Fi a mobilními daty nebo to zkus zítra." : "Služba Open-Meteo je právě nedostupná. S tvým místem to nesouvisí. Aplikace to sama zkouší dál. Pokud to trvá déle, přepni mezi Wi-Fi a mobilními daty a na chvíli vypni VPN nebo blokování reklam."}<button class="btn" data-r>Zkusit znovu</button><small>Technicky: ${esc(String(m).slice(0, 120))}</small>`;
+}
+let place = HOME, gen = 0, fresh = false; // fresh: noch kein Ort gewählt
+const samePlace = (a, b) => Math.abs(a.lat - b.lat) < 5e-4 && Math.abs(a.lon - b.lon) < 5e-4;
+async function load() {
+  if (fresh) { if (native && native.done) native.done(false); else if (!$('#pick').open) openPick(); return; }
+  if (busy) return; busy = true; $('#rl').classList.add('busy');
+  const t0 = window.__now || Date.now(), g = ++gen, loc = place, ids = Object.keys(MODELS), models = {}, failed = []; let tz = null;
+  let mos = null, mosErr = false;
+  const jobs = ids.map(async m => {
+    try { const j = JSON.parse(await pull(modelUrl(m))); if (!j.hourly || !j.hourly.time) throw Error(j.reason || "žádná data"); models[m] = { elevation: j.elevation, hourly: j.hourly }; tz = tz || j.timezone; }
+    catch (e) { failed.push([m, e.message]); }
+  });
+  const point = (async () => { // MOSMIX ist Zugabe: höchstens 20 s darauf warten
+    const j = JSON.parse(await net(mosSources())); await jobs[ids.indexOf('icon_seamless')]; if (!models.icon_seamless) return;
+    const s = mosPick(j.sources, models.icon_seamless.elevation ?? 140, t0); if (s) mos = { ...s, list: JSON.parse(await net(mosUrl(s.src, t0))).weather };
+  })().catch(e => { mosErr = !/404/.test(e.message); }); // 404: keine Station in der Nähe
+  // Messung und Warnungen nur bei offener App; undefined: nicht abgefragt
+  let cur, curErr = false, warn, warnErr = false; const wait = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(Error("příliš pomalu")), ms))]), none = e => /404/.test(e.message);
+  const extra = native && native.done ? [] : [
+    wait(net(curUrl()), 12e3).then(async t => { await jobs[ids.indexOf('icon_seamless')]; if (models.icon_seamless) cur = nowPick(JSON.parse(t), models.icon_seamless.elevation ?? 140); }).catch(e => { if (none(e)) cur = null; else curErr = true; }),
+    wait(net(alertUrl()), 12e3).then(t => { warn = alertPick(JSON.parse(t)); }).catch(e => { if (none(e)) warn = null; else warnErr = true; })];
+  await Promise.all([...jobs, ...extra, Promise.race([point, new Promise(r => setTimeout(() => { if (!mos) mosErr = true; r(); }, 20e3))])]);
+  if (g !== gen) return; // inzwischen wurde ein anderer Ort gewählt
+  busy = false; $('#rl').classList.remove('busy');
+  if (models.icon_seamless) {
+    again = 0; clearTimeout(timer);
+    setPlace(loc.lat, loc.lon, tz);
+    if (mos) try { mos = { id: mos.id, name: mos.name, km: mos.km, rows: mosRows(mos.list, mos.src) }; } catch { mos = null; mosErr = true; }
+    raw = { at: window.__now || Date.now(), mos, mosErr: mosErr && !mos, cur, curErr, warn, warnErr, loc, tz, models, failed: failed.map(f => f[0]) }; store.set('raw', raw); render('');
+    if (native && native.done) native.done(report());
+  } else if (native && native.done) native.done(false); else render(trouble((failed.find(f => f[0] === 'icon_seamless') || [])[1] || "Chyba"));
+}
+
+const NAMES = { alt: "Ve výšce", gust: "Nárazy", spread: "Nárazovitost (nárazy minus vítr)", ground: "Vítr u země", rain: "Déšť", storm: "Bouřky/silná termika", therm: "Silná termika", vis: "Mlha/špatná dohlednost", cloud: "Oblačnost možná velmi nízko" };
+function reasons(d) {
+  const out = [];
+  for (const k in NAMES) {
+    const hit = d.rows.filter(r => r.probs[k]); if (!hit.length) continue;
+    const L = Math.max(...hit.map(r => r.probs[k][0])), vs = hit.map(r => r.probs[k][1]).filter(v => v != null), mx = Math.max(...vs), mn = Math.min(...vs);
+    const val = k === 'storm' ? '' : k === 'therm' ? ` do ${de(mx)} m/s` : k === 'rain' ? ` do ${r0(mx)} %` : k === 'vis' ? (vs.length ? ` od ${de(mn / 1000)} km` : '') : k === 'cloud' ? ` (základna cca ${Math.round(mn / 50) * 50} m)` : ` do ${r0(mx)} km/h${k === 'alt' ? ` (${kn(mx)}&nbsp;kn)` : ''}`;
+    out.push({ L, k, t: NAMES[k] + val, h: spans(hit.map(r => r.T)) });
+  }
+  return out.sort((a, b) => b.L - a.L);
+}
+const when = d => d.wins.map(([a, b]) => `${hm(a)}–${hm(b)}`).join(" a ") + " h";
+const dname = d => d.k === 0 ? "dnes" : d.k === 1 ? "zítra" : "" + WDL[new Date(d.day).getUTCDay()];
+const dark = d => d.sset - d.rise < 5.2 * H; // hoher Norden im Winter
+const VT = { JA: "Ano", VIELLEICHT: "Možná", NEIN: "Ne", VORBEI: "Už ne", '?': "Žádná data" };
+
+const LAND = '<svg class="land" viewBox="0 0 400 78" preserveAspectRatio="none" aria-hidden="true"><path d="M0 40C60 14 110 20 170 38S300 52 400 16V78H0z" fill="var(--l1)"/><path d="M0 62C80 40 150 46 220 60S340 70 400 50V78H0z" fill="var(--l2)"/></svg>';
+const WING = '<svg class="wing" viewBox="0 0 104 84" aria-hidden="true" fill="none" stroke="currentColor"><path d="M4 30C14 2 90 2 100 30 84 19 20 19 4 30z" fill="currentColor" stroke="none"/><path d="M6 29l44 34M27 21l24 42M77 21L53 63M98 29L54 63" stroke-width="1.3"/><circle cx="52" cy="61" r="4" fill="currentColor" stroke="none"/><path d="M52 65v8l7 6" stroke-width="4" stroke-linecap="round"/><circle cx="43" cy="69" r="8" stroke-width="2"/></svg>';
+function timeline(d) {
+  return d.rows.length && d.v !== 'VORBEI' ? `<div class="tc"><span>${d.k === 0 ? "Zbývající hodiny" : "Průběh dne"}${d.rows.length > 4 ? " (místní čas)" : ''}</span>${ib('tl', "Průběh dne")}</div><div class="tl">${d.rows.map(r => `<div><i class="${r.tier}" role="img" aria-label="${TL[r.tier]}"></i>${hr(r.T)}${d.rows.length > 4 ? '' : `–${hr(r.T) + 1} h`}</div>`).join('')}</div>` : '';
+}
+document.addEventListener('change', e => { // Modelle wählen
+  const m = e.target.dataset.u; if (!m) return;
+  const n = e.target.checked ? [...USE, m] : USE.filter(x => x !== m);
+  if (!n.some(x => MODELS[x])) { e.target.checked = true; $('#um').textContent = "Alespoň jeden model počasí musí zůstat zapnutý."; return; }
+  setUse(n); store.set('use', USE); const y = scrollY; render(''); scrollTo(0, y); const b = $(`[data-u="${m}"]`); if (b) b.focus({ preventScroll: true });
+});
+const refT = () => `${REF === REF0 ? 470 : REF} m`;
+const feet = m => (Math.round(m * 3.28084 / 50) * 50).toLocaleString(LANG);
+function heights() { // Platz und Flughöhe über dem Meer (MSL) und über Grund (AGL)
+  const e = raw.models.icon_seamless.elevation; if (e == null) return '';
+  const up = REF === REF0 ? 470 : REF, top = Math.round(e) + up, c = (n, v, u, s) => `<div><span>${n}</span><b>${v} m</b><small>${u}</small><small>${s}</small></div>`;
+  return `<div class="hh">${c("Tvoje místo", r0(e), "MSL, nad mořem", `${feet(e)} ft`)}${c("Letová výška", up, "AGL, nad zemí", `${feet(up)} ft`)}${c("Letová výška", top, "MSL, nad mořem", `${feet(top)} ft`)}</div><div class="hi"><span>Výšky na zvoleném místě</span>${ib('hoehe', "MSL a AGL")}</div>`;
+}
+const refSel = () => `<div class="fhc"><label class="fh"><span><b>Moje letová výška</b><small>Vítr ve výšce se počítá až sem, nad zemí</small></span><select id="fh">${REFS.map(v => `<option value="${v}"${v === REF ? ' selected' : ''}>${v === REF0 ? 470 : v} m</option>`).join('')}</select></label>${heights()}</div>`;
+document.addEventListener('change', e => { if (e.target.id !== 'fh') return; setRef(+e.target.value); store.set('ref', REF); render(''); $('#fh').focus({ preventScroll: true }); });
+const shown = d => d.wins.length ? inWin(d) : d.rows;
+function kpis(d) { // Höchstwerte im Flugfenster, sonst der angezeigten Stunden
+  if (!d.rows.length) return '';
+  const lv = (v, k) => v <= LIM[k][0] ? 0 : v <= LIM[k][1] ? 1 : 2, W = shown(d);
+  return `<div class="kpi">${[['g', "Zem", 'ground'], ['gu', "Nárazy", 'gust'], ['alt', "Ve výšce", 'alt']].map(([f, n, k]) => { const v = Math.max(...W.map(r => r[f])), l = lv(v, k); return `<div><span>${n}</span><b>${r0(v)}</b><em class="t${l}">${["Dobré", "Hranice", "Příliš"][l]}</em></div>`; }).join('')}</div><p class="s">Nejvyšší hodnoty v km/h ${d.wins.length ? "v letovém okně" : "v zobrazených hodinách"}${ib('kpi', "Zem, nárazy, vítr ve výšce")}</p>${refSel()}`;
+}
+const votes = d => { const a = d.models.filter(m => m.v !== '?' && USE.includes(m.m)); return ['JA', 'VIELLEICHT', 'NEIN'].map(v => [a.filter(m => m.v === v).length, VT[v]]).filter(x => x[0]).map(x => `${x[0]}× ${x[1]}`).join(', '); };
+function hero(d, days, old) {
+  const best = d.rows.filter(r => r.tier === 'best'), re = reasons(d); let w = '', p = [];
+  if (d.wins.length) {
+    w = when(d);
+    p.push(best.length ? `<b>Nejlépe ${spans(best.map(r => r.T))}</b>` : "Jen hraniční hodiny");
+    const b = best[0] || d.rows.find(r => r.tier === 'mid' || r.tier === 'marg');
+    if (b && b.dir != null) p.push(b.g < 4 ? `Směr startu: téměř bezvětří (${r0(b.g)} km/h z ${dirN(b.dir)})` : `Start proti ${dirN(b.dir)} (${r0(b.dir)}°), zem ${r0(b.g)} km/h`);
+    const x = misfit(d, place.dirs); if (x) p.push(`<b>Pozor: vítr z ${x.from} se na tvoje místo nehodí${x.when && `, ${x.when}`}</b>`);
+    if (calm(d)) p.push(calm(d));
+    const M = d.rows.filter(r => r.mos && ['best', 'mid', 'marg'].includes(r.tier)), mx = k => Math.max(...M.map(r => r.mos[k] ?? 0));
+    if (!USE.includes('mos') && M.length && (mx('g') > LIM.ground[1] || mx('gu') > LIM.gust[1])) p.push(`<b>Pozor: MOSMIX čeká víc větru, u země do ${r0(mx('g'))}${mx('gu') ? `, nárazy do ${r0(mx('gu'))}` : ''} km/h</b>`);
+    const J = inWin(d).filter(r => r.sh), top = J.slice().sort((a, b) => (b.sh.v - b.gi) - (a.sh.v - a.gi))[0]; if (top) p.push(`<b>Pozor, střih větru ${spans(J.map(r => r.T))}: u země ${r0(top.gi)} km/h, ${shearT(top.sh)}</b>`);
+    if (d.unsure) p.push("Modely se ve větru ve výšce neshodují, ověř znovu těsně před letem");
+  } else if (d.v === 'NEIN') w = re.length && re[0].L === 2 ? re[0].t : "Žádné klidné okno od 2 hodin";
+  else if (d.v === 'VORBEI') w = "Na dnešek je pozdě";
+  else if (d.v === '?' && dark(d)) w = "Příliš málo denního světla pro letové okno";
+  const core = d.models.filter(m => m.v !== '?' && USE.includes(m.m)), yes = core.filter(m => m.v === 'JA').length, no = core.filter(m => m.v === 'NEIN').length;
+  if (d.v === 'JA' && no >= core.length / 2) p.push(`<b>Pozor: ${no} z ${core.length} modelů říká u větru Ne</b>`);
+  else if (d.v !== 'VORBEI' && core.length) { p.push("Modely větru: " + votes(d)); };
+  if (d.sure) p.push(`Zbývá dní: ${d.k}, je to jen ${d.sure}`);
+  const nx = days.find(x => x.k > d.k && x.v === 'JA') || days.find(x => x.k > d.k && x.v === 'VIELLEICHT');
+  if (!d.wins.length) p.push(nx ? `Další okno: <b>${dname(nx)}, ${when(nx)}</b>${nx.v === 'VIELLEICHT' ? " (možná)" : ''}` : "Potom ve výhledu žádné okno");
+  return `<div id="hero" class="${old || d.v === '?' ? 'x' : d.v}">${LAND}${WING}<div class="q">Letové ${dname(d)}, ${new Date(d.day).getUTCDate()}. ${new Date(d.day).getUTCMonth() + 1}.?</div><div class="v${VT[d.v].length > 6 ? ' l' : ''}">${VT[d.v]}</div><div class="w">${w}</div>${p.map(x => `<p>${x}</p>`).join('')}${timeline(d)}</div>`;
+}
+const dt = ms => { const t = toLocal(ms), k = Math.round((dayStart(t) - dayStart(nowL())) / 864e5); return `${k === 0 ? "dnes" : k === 1 ? "zítra" : k === -1 ? "včera" : WD[new Date(t).getUTCDay()]} ${hm(t)}`; };
+const cap = s => s.toLowerCase().replace(/(^|[\s/-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+function alerts() { // Amtliche Warnungen, abgelaufene fallen weg
+  const n = window.__now || Date.now(), W = (raw.warn || []).filter(a => !a.b || a.b > n);
+  if (raw.warnErr) return `<div class="warn">Úřední výstrahy se nepodařilo ověřit. Před startem se podívej na ${ext('https://www.dwd.de/warnungen', 'dwd.de/warnungen')}.</div>`;
+  if (!W.length) return '';
+  return `<section class="dw s${W[0].s}"><div class="dh">${ico('note')}<b>${W.length > 1 ? "Úřední výstrahy" : "Úřední výstraha"} (DWD)</b>${ib('dwd', "Úřední výstrahy")}</div>${W.slice(0, 5).map(a => `<div><b>${esc(cap(a.e))}</b><span>${a.a > n ? "od " + dt(a.a) : "platí nyní"}${a.b ? `, do ${dt(a.b)} h` : a.a > n ? " h" : ''}</span><p>${esc(a.t)}</p></div>`).join('')}${W.length > 5 ? `<p>a ${W.length - 5} dalších</p>` : ''}</section>`;
+}
+function measured(d) { // Gemessener Wind, nur beim heutigen Tag
+  if (d.k !== 0) return '';
+  const n = window.__now || Date.now(), m = raw.cur, box = (t, x = '') => `<section class="ms">${head('gauge', "Právě naměřeno", t, 'jetzt')}${x}</section>`;
+  if (raw.curErr) return box("Měření se nepodařilo načíst");
+  if (m === undefined) return '';
+  if (!m) return box("Žádná vhodná stanice s měřením větru v okruhu 30 km");
+  if (n - m.at > 75 * MIN) return box("Žádné aktuální měření, obnov data");
+  const lv = (v, k) => v <= LIM[k][0] ? 0 : v <= LIM[k][1] ? 1 : 2, c = nowCheck(m, raw, n), far = Math.abs(m.dz) > 150;
+  const txt = far ? `Stanice leží o ${Math.abs(m.dz)} m ${m.dz > 0 ? "výš" : "níž"} než tvoje místo, vítr tam může být úplně jiný.` : !c ? '' : `${c.c > 0 ? "<b class=\"t2\">Fouká silněji než v předpovědi</b>" : c.c < 0 ? "Fouká slaběji než v předpovědi" : "Odpovídá předpovědi"} (${r0(c.g)}, nárazy ${r0(c.gu)} km/h)`;
+  return box(`${esc(m.name)}, ${r0(m.km)} km daleko, ${hm(toLocal(m.at))}`, `<div class="mw"><div><span>Vítr</span><b>${r0(m.g)}</b><em class="t${far ? 'n' : lv(m.g, 'ground')}">km/h</em></div><div><span>Nárazy</span><b>${r0(m.gu)}</b>${m.gu == null ? "<em class=\"tn\">chybí</em>" : `<em class="t${far ? 'n' : lv(m.gu, 'gust')}">km/h</em>`}</div><div><span>Směr</span><b>${dirN(m.d) || '–'}</b>${arrow(m.d)}</div></div>${txt ? `<p class="s">${txt}</p>` : ''}`);
+}
+const shearT = s => s.from != null ? `vítr se do ${s.z} m stáčí z ${dirN(s.from)} na ${dirN(s.to)}` : `v ${s.z} m už ${r0(s.v)} km/h`;
+const TL = { best: "Nejlépe", mid: "Dobré", marg: "Hraniční", no: "Neletové", short: "Okno příliš krátké" };
+function hours(d) {
+  if (!d.rows.length) return '';
+  const lv = (v, k) => v <= LIM[k][0] ? 't0' : v <= LIM[k][1] ? 't1' : 't2', R = d.rows;
+  const line = (n, f) => `<tr><th scope="row">${n}</th>${R.map(f).join('')}</tr>`;
+  return `<section>${head('gauge', "Hodinu po hodině", "km/h. Vítr ve výšce: nejsilnější vítr do " + refT() + " nad zemí. Místní čas", 'hours')}<div class="sc"><table class="m">
+<tr><th>Čas</th>${R.map(r => `<td class="${r.tier}" title="${TL[r.tier]}"><b>${hr(r.T)}</b></td>`).join('')}</tr>
+${line("Směr", r => `<td class="${wrongDir(r, place.dirs) ? 't2' : 'tn'}">${arrow(r.dir)}${dirN(r.dir)}</td>`)}
+${line("Zem", r => `<td class="${lv(r.g, 'ground')}">${r0(r.g)}</td>`)}${line("Nárazy", r => `<td class="${r.probs.spread && r.probs.spread[0] > (r.probs.gust || [0])[0] ? 't' + r.probs.spread[0] : lv(r.gu, 'gust')}">${r0(r.gu)}</td>`)}
+${line("Ve výšce", r => `<td class="${lv(r.alt, 'alt')}">${r0(r.alt)}</td>`)}${line("Déšť %", r => `<td class="t${(r.probs.rain || [0])[0]}">${r0(r.pp)}</td>`)}
+${line("Dohled km", r => `<td class="${r.vis == null && !r.probs.vis ? 'tn' : 't' + (r.probs.vis || [0])[0]}">${r.vis == null ? '–' : r.vis >= 10000 ? '>10' : de(r.vis / 1000)}</td>`)}${line("Tepl. °C", r => `<td class="tn">${r0(r.t2)}</td>`)}
+</table></div><div class="lg">${Object.keys(TL).filter(k => R.some(r => r.tier === k)).map(k => `<span><i class="${k}"></i>${TL[k]}</span>`).join('')}</div></section>`;
+}
+const IC = { // Strichsymbole 24x24
+  wind: 'M3 9h11a3 3 0 1 0-3-3M3 14h15a3 3 0 1 1-3 3M3 19h6', gust: 'M3 8h9a3 3 0 1 0-3-3M3 13h17M3 18h8a2.5 2.5 0 1 1-2 4', flag: 'M6 21V4M6 5h12l-3 4 3 4H6', rain: 'M7 14a4 4 0 0 1 .5-8 5 5 0 0 1 9.5 1.5A3.3 3.3 0 0 1 17 14M8 17l-1 3M12.5 17l-1 3M17 17l-1 3', storm: 'M7 13a4 4 0 0 1 .5-8 5 5 0 0 1 9.5 1.5A3.3 3.3 0 0 1 18 13M13 11l-3 5h4l-3 5',
+  eye: 'M2 12s4-6.5 10-6.5S22 12 22 12s-4 6.5-10 6.5S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5', cloud: 'M7 18a4.5 4.5 0 0 1 .5-9 5.5 5.5 0 0 1 10.5 1.5A3.8 3.8 0 0 1 18 18z', check: 'M5 12.5l5 5L19 7', temp: 'M10 14V5a2 2 0 1 1 4 0v9a4 4 0 1 1-4 0zM12 9v8', drop: 'M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z', gauge: 'M4 18a9 9 0 1 1 16 0M12 14l4-5',
+  snow: 'M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9', base: 'M7 12a3.5 3.5 0 0 1 .5-7 5 5 0 0 1 9 1.5A2.8 2.8 0 0 1 17 12zM12 15v6M9.5 18.5L12 21l2.5-2.5', layers: 'M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5', speed: 'M4 12h14M12 5l7 7-7 7', therm: 'M6 20c-2.5-3 2.5-5 0-8s2.5-5 0-8M12 20c-2.5-3 2.5-5 0-8s2.5-5 0-8M18 20c-2.5-3 2.5-5 0-8s2.5-5 0-8', sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2', map: 'M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14', radar: 'M12 12l6-6M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5', note: 'M6 3h9l4 4v14H6zM9 11h7M9 15h7' };
+const ico = k => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${IC[k]}"/></svg>`;
+const ib = (k, t) => `<button class="q-i" data-i="${k}" aria-label="Vysvětlení: ${t}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5.5M12 7.5v.1"/></svg></button>`;
+let OPEN = store.get('open') || []; // aufgeklappte Karten, bleibt gespeichert
+const fold = (f, k, t, sub, info, body, cls = '') => `<section class="fo ${cls}"><details data-f="${f}"${OPEN.includes(f) ? ' open' : ''}><summary class="hd">${ico(k)}<div><h2>${t}</h2><p>${sub}</p></div><svg class="cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>${body}</details>${ib(info, t)}</section>`;
+document.addEventListener('toggle', e => { const f = e.target.dataset && e.target.dataset.f; if (!f || e.target.open === OPEN.includes(f)) return; OPEN = e.target.open ? [...OPEN, f] : OPEN.filter(x => x !== f); store.set('open', OPEN); allBtn(); }, true);
+const FOLDS = ['mos', 'therm', 'wolken', 'air', 'tempo', 'cmp', 'sun', 'luft'], allT = () => OPEN.length ? "Sbalit všechny karty" : "Rozbalit všechny karty";
+document.addEventListener('click', e => { // alle Karten auf oder zu
+  if (!e.target.closest('#al')) return; OPEN = OPEN.length ? [] : [...FOLDS]; store.set('open', OPEN);
+  document.querySelectorAll('[data-f]').forEach(x => { x.open = OPEN.includes(x.dataset.f); }); allBtn();
+});
+function allBtn() { const b = $('#al'); if (b) { b.setAttribute('aria-expanded', !!OPEN.length); $('#al span').textContent = allT(); } }
+const head = (k, t, sub, info) => `<div class="hd">${ico(k)}<div><h2>${t}</h2>${sub ? `<p>${sub}</p>` : ''}</div>${info ? ib(info, t) : ''}</div>`;
+const li = a => `<ul>${a.map(x => `<li>${x}</li>`).join('')}</ul>`, col = (c, t) => `<i class="${c}"></i><b>${t}</b>`;
+const BY = 'https://creativecommons.org/licenses/by/4.0/';
+const web = u => { native ? native.open(u) : window.open(u, '_blank', 'noopener'); };
+document.addEventListener('click', e => { if (e.target.closest('[data-r]')) { again = 0; load(); } });
+document.addEventListener('click', e => { const a = e.target.closest('a[data-u8]'); if (a) { e.preventDefault(); web(a.href); } });
+$('#lg').textContent = LANG.toUpperCase(); $('#lg').onclick = () => info('lang');
+document.addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (!b) return; closeInfo(); if (b.dataset.lang !== LANG) { store.set('lang', b.dataset.lang); window.name = 'lang:' + b.dataset.lang; location.reload(); } });
+$('#ds').onclick = () => info('ds'); $('#lz').onclick = () => info('lz');
+const ext = (u, t) => `<a data-u8 href="${u}">${t}</a>`;
+const INFO = { // Texte hinter den Info-Knöpfen
+  ds: () => ["Soukromí", `<p>Aplikace nemá účet, reklamy ani sledování tvého chování. Vývojář od tebe nedostává žádná data, pokud mu sám nenapíšeš e-mail.</p>${li(["<b>V telefonu</b> zůstávají tvoje místa, nastavení a poslední data o počasí." + (native ? " Při odinstalaci se smažou." : " Když smažeš aplikaci z plochy nebo data webů v Safari, budou pryč."), "<b>Poloha:</b> jen když klepneš na „Použít aktuální polohu“, nikdy na pozadí. Místo můžeš zvolit i ručně.", "<b>Souřadnice</b> uložených míst se šifrovaně posílají do Open-Meteo a Bright Sky, aby dodaly počasí." + (native ? " S widgetem nebo oznámeními se to děje i na pozadí." : ''), "<b>Mapa a názvy míst</b> pocházejí z OpenStreetMap, hledání míst z Open-Meteo.", "<b>Tlačítka na jiné stránky</b> (Windy, mosmix.de, Google Maps) se otevírají mimo aplikaci." + (native ? " Když sdílíš krátký odkaz z Google Maps, aplikace ho načte u Googlu." : ''), ...(native ? ["<b>Nové verze:</b> při otevření se aplikace zeptá GitHubu, zda je aktualizace. Žádná místa se přitom neposílají."] : []), native ? "Všechny tyto služby z technických důvodů vidí tvoji <b>IP adresu</b>." : "Všechny tyto služby a poskytovatel této stránky z technických důvodů vidí tvoji <b>IP adresu</b>."])}<!--ANBIETER-->`],
+  lz: () => ["Zdroje a licence", `${li([`<b>Počasí:</b> ${ext('https://open-meteo.com/', 'Open-Meteo.com')}, ${ext(BY, 'CC BY 4.0')}, s daty DWD, ECMWF, Météo-France, NOAA a UK Met Office`, `<b>MOSMIX, měření a úřední výstrahy:</b> ${ext('https://www.dwd.de/', "Německá meteorologická služba (DWD)")}, ${ext(BY, 'CC BY 4.0')}, přes ${ext('https://brightsky.dev/', 'Bright Sky')}. Hodnoty jsou pro aplikaci přepočtené a zaokrouhlené.`, `<b>Mapa a názvy míst:</b> ${ext('https://www.openstreetmap.org/copyright', "© přispěvatelé OpenStreetMap")}, ODbL`, `<b>Zobrazení mapy:</b> ${ext('https://leafletjs.com/', 'Leaflet')}, licence BSD-2, © Volodymyr Agafonkin, CloudMade`])}<p>Hodnocení (Ano, Možná, Ne) počítá sama aplikace. Nepochází od meteorologických služeb.</p>`],
+  lang: () => ["Jazyk", `<div class="lgs">${Object.keys(LANGS).map(l => `<button class="btn${l === LANG ? '' : ' g'}" lang="${l}" data-lang="${l}" aria-pressed="${l === LANG}">${LANGS[l]}</button>`).join('')}</div>`],
+  hoehe: () => ["MSL a AGL", `${li(["<b>MSL:</b> výška nad hladinou moře (m n. m.). Takto jsou výšky na leteckých mapách.", "<b>AGL:</b> výška nad zemí, zde vždy od tvého místa. Samotné místo je tedy na 0 m AGL."])}<p>Výpočet: výška tvého místa plus letová výška nad zemí dává výšku nad mořem.</p><p>Výška místa pochází z modelu terénu s mřížkou asi 90 m. Ve strmém terénu se může výrazně lišit. Letíš-li nad nižším nebo vyšším terénem, mění se tvoje vzdálenost od země.</p><p>Hodnoty jsou zaokrouhlené a nejsou určené pro hranice vzdušného prostoru. K tomu slouží výškoměr a aktuální mapa.</p>`],
+  app: () => ["Jak číst aplikaci", `<p><b>Počasí si vždy ověř sám.</b> Aplikace je jen pomůcka, všechny údaje jsou bez záruky.</p><p>Nahoře vidíš, zda můžeš ve zvolený den letět:</p>${li(["<b>Ano:</b> alespoň 2 hodiny v kuse je vše v zeleném (na konci dne stačí 1 hodina).", "<b>Možná:</b> okno existuje, ale některé hodnoty jsou hraniční.", "<b>Ne:</b> žádné dostatečné okno.", "<b>Už ne:</b> na dnešek je pozdě."])}<p>Karty níže ukazují to nejdůležitější v jednom řádku. Klepnutím se rozbalí a zůstanou tak, dokud je nezavřeš.</p><p>V <b>Změnit místo</b> vidíš všechna svoje místa s dneškem a zítřkem. Klepnutím místo přepneš, pomocí <b>Smazat místa</b> uklidíš. Tam také zadáš, při jakých <b>směrech větru</b> můžeš startovat. Když vítr nesedí, aplikace varuje. Ano, Možná nebo Ne to nemění.</p><p>Nahoře zvolíš den. Od 3 dnů dopředu je to jen tendence.</p><p><b>Modely větru</b> počítá, kolik modelů počasí samo o sobě říká Ano, Možná nebo Ne. Čím víc se shodují, tím spolehlivější.</p><p><b>Start proti JZ</b> znamená: vítr fouká z jihozápadu a tímto směrem startuješ.</p><p>Všechny <b>časy</b> jsou místní čas zvoleného místa, ne UTC. V NOTAM a úředním leteckém počasí je UTC: ve střední Evropě přičti v zimě 1 hodinu, v létě 2.</p><p><b>Místo</b> změníš tlačítkem hned pod názvem.</p><p>Šipkou vpravo nahoře načteš nová data. „Stav“ ukazuje, z kdy jsou.</p>`],
+  jetzt: () => ["Právě naměřeno", `<p>Skutečné měření nejbližší stanice německé meteorologické služby, která měří vítr. Není to předpověď.</p>${li(["<b>Vítr:</b> průměr posledních 10 minut ve výšce 10 m.", "<b>Nárazy:</b> nejsilnější náraz za poslední hodinu.", "<b>Porovnání:</b> v závorce je, co ICON předpovídá na teď. Pokud se měření výrazně liší, předpověď právě nesedí."])}<p>Stanice nestojí na tvém místě. Čím dál a čím kopcovitější terén, tím méně hodnota platí. Na místě se vždy sám podívej na větrný rukáv.</p><p>Stanice jsou téměř jen v Německu a blízko hranic. Hodnoty bývají 15 až 45 minut staré.</p>`],
+  dwd: () => ["Úřední výstrahy", `<p>Tyto výstrahy vydává německá meteorologická služba pro tvoji obec, aplikace ukazuje její anglický text beze změny.</p>${li([col('f1', "Žlutá:") + " výstraha před počasím", col('fo2', "Oranžová:") + " výrazné počasí", col('f2', "Červená:") + " nebezpečné počasí"])}<p>Ano nebo Ne nemění, protože často platí jen pro část obce nebo větší výšky. Proto si přečti text. Výstrahy jsou jen pro Německo. Ve widgetu a v oznámeních se nezobrazují.</p>`],
+  tl: () => ["Průběh dne", `<p>Každé pole je jedna hodina. Číslo je čas, kdy začíná: <b>15</b> znamená 15 až 16 h.</p>${li([col('best', "Nejlépe:") + " nejklidnější hodiny", col('mid', "Dobré:") + " vše zelené, ale blíž tvým limitům", col('marg', "Hraniční:") + " alespoň jedna hodnota je žlutá", col('no', "Neletové:") + " alespoň jedna hodnota je červená", col('short', "Okno příliš krátké:") + " hodina sedí, ale je jich málo v kuse"])}<p>Pro dnešek vidíš jen zbývající hodiny. Zobrazuje se čas asi od 30 minut před východem do 30 minut po západu slunce.</p>`],
+  kpi: () => ["Zem, nárazy, vítr ve výšce", `<p>Nejvyšší hodnoty v letovém okně. Pokud žádné není, platí všechny zobrazené hodiny.</p>${li([`<b>Zem:</b> průměrný vítr ve výšce 10 m. Dobré do ${LIM.ground[0]}, hranice do ${LIM.ground[1]} km/h.`, `<b>Nárazy:</b> krátké špičky větru u země. Dobré do ${LIM.gust[0]}, hranice do ${LIM.gust[1]} km/h.`, `<b>Vítr ve výšce:</b> nejsilnější vítr do tvojí letové výšky, nyní ${refT()} nad zemí. Dobré do ${LIM.alt[0]}, hranice do ${LIM.alt[1]} km/h.`])}<p><b>Letovou výšku</b> nastavíš hned pod tím. Počítá se nad zemí, od tvého startoviště. Zvol největší výšku, do které chceš stoupat: výš obvykle fouká víc, výsledek je pak přísnější. Platí i pro widget a oznámení.</p><p>Limity můžeš změnit úplně dole.</p>`],
+  hours: () => ["Hodinu po hodině", `<p>Každý sloupec je jedna hodina. Přejetím doleva zobrazíš další hodiny.</p>${li(["<b>Směr:</b> písmena říkají, odkud vítr fouká: S = sever, V = východ, J = jih, Z = západ. Šipka ukazuje, kam fouká. Červená znamená: neodpovídá směrům, které jsi pro místo zadal.", `<b>Nárazy:</b> barva zohledňuje i nárazovitost, tedy nárazy minus vítr. Dobré do ${LIM.spread[0]}, hranice do ${LIM.spread[1]} km/h.`, "<b>Vítr ve výšce:</b> střední hodnota zvolených modelů v tvojí letové výšce. Pokud fouká níž silněji, počítá se silnější hodnota.", "<b>Déšť:</b> pravděpodobnost. Od 30 % žlutá, od 60 % nebo při předpovězeném dešti červená.", "<b>Dohlednost:</b> pod 3 km žlutá, pod 1,5 km nebo v mlze červená. Pomlčka znamená: žádná data."])}`],
+  why: () => ["Proč?", `<p>Zde vidíš, které hodnoty den komplikují a v kolik hodin.</p>${li([col('f2', "Příliš:") + " v těchto hodinách neletové", col('f1', "Hranice:") + " možné, ale opatrně"])}<p><b>Nárazovitost</b> je rozdíl mezi nárazy a průměrným větrem. Velký rozdíl znamená neklidný vzduch.</p>`],
+  air: () => ["Vítr ve výškách", `<p>Klepni nahoře na čas. Každý pruh ukazuje vítr v této výšce nad zemí, čím delší, tím silnější.</p>${li([`Čárkované čáry jsou tvoje limity: ${LIM.alt[0]} a ${LIM.alt[1]} km/h.`, `Ve výšce 10 m platí tvoje limity větru u země: ${LIM.ground[0]} a ${LIM.ground[1]} km/h.`, "Šipka ukazuje, kam vítr fouká. Písmena říkají, odkud."])}<p><b>Střih větru:</b> pokud vítr do 150 m zesílí alespoň o 15 km/h, do 300 m o 20 km/h, nebo se výrazně stočí, aplikace varuje. Mezi tím může být turbulence a nahoře hůř postupuješ proti větru. Typické je to ráno a večer. Samotné upozornění nemá na Ano nebo Ne vliv.</p><p>Pro Ano nebo Ne se počítá vítr do tvojí letové výšky, nyní ${refT()} nad zemí. Vyšší hladiny jsou jen pro informaci.</p>`],
+  tempo: () => ["Tvoje rychlost", `<p>Tak rychle letíš nad zemí, když letíš přesně proti větru nebo přesně po větru. Čas zvolíš u větru ve výškách.</p>${li([col('f0', "od 20 km/h:") + " dobře se vrátíš", col('f1', "10 až 20 km/h:") + " cesta zpět trvá dlouho, počítej s palivem", col('f2', "pod 10 km/h:") + " postupuješ sotva nebo vůbec"])}<p>Při záporném čísle by tě to neslo dozadu.</p><p>${VS ? `<b>Trimy zavřené</b> je tvoje pomalá rychlost (${r0(VA)} km/h), <b>otevřené</b> ta rychlá, s otevřenými trimy nebo na speedu (${r0(VS)} km/h).` : `Počítáno s vlastní rychlostí ${r0(VA)} km/h.`} ${VA === 38 || VS === vsOf(null) ? "Výchozí hodnoty jsou jen odhad, každé křídlo je jiné." : ''} Pro každé nastavení trimů změř GPS jednou proti větru a jednou po větru: průměr je tvoje hodnota. Zadáš ji úplně dole.</p><p>Cestu zpět plánuj raději s pomalou rychlostí, pak máš s otevřenými trimy ještě rezervu. Jak trimovat a zrychlovat v turbulenci, je v příručce tvého křídla.</p>`],
+  cmp: () => ["Porovnání modelů", `<p>Každý model počasí počítá jinak. Když jsou pruhy blízko sebe, je předpověď jistější.</p>${li(["<b>ICON (D2/EU):</b> německá meteorologická služba, první 2 dny velmi podrobný v Německu a okolí", "<b>AROME/ARPEGE:</b> Francie, ve Francii a okolí také velmi podrobný", "<b>ECMWF:</b> evropský model, dobrý na více dní dopředu", "<b>GFS:</b> USA, spíše hrubý", "<b>UKMO:</b> Velká Británie, zpočátku vypnutý", "<b>MOSMIX:</b> bodová předpověď DWD pro nejbližší stanici, zpočátku vypnutá"])}<p><b>Přepínači</b> určíš, které modely se počítají pro Ano, Možná nebo Ne:</p>${li(["Pro vítr ve výšce platí střední hodnota všech zapnutých modelů. S více modely je to jistější, protože jeden odchýlený tolik nevadí.", "Vítr u země a nárazy pocházejí z ICON. Když ICON vypneš, platí střední hodnota ostatních.", "MOSMIX se počítá jen pro zem a nárazy, a jen když tam čeká víc větru. Často je přísnější.", "Déšť, oblačnost a teplota jsou vždy z ICON, termika z GFS."])}<p>Pruh sahá od nejslabšího po nejsilnější vítr ve výšce během dne. Ano, Možná a Ne zde hodnotí jen vítr, ne déšť nebo mlhu.</p>`],
+  sun: () => ["Slunce", li(["<b>Východ a západ</b> pro tvoje místo. Oranžový bod ukazuje, kde je slunce právě teď.", "<b>+30 min:</b> 30 minut po západu slunce. Déle letová okna v aplikaci netrvají.", "<b>Soumrak:</b> konec občanského soumraku, potom je opravdu tma."])],
+  wolken: () => ["Oblačnost", `<p>Karta ukazuje oblohu v řezu: nahoře vysoká, dole nízká oblačnost. Číslo říká, kolik procent oblohy je zakryto.</p>${li(["<b>Nízká oblačnost</b> je pro tebe nejdůležitější. Omezuje, jak vysoko můžeš letět.", "<b>Střední a vysoká oblačnost</b> téměř nevadí, ale tlumí termiku.", "<b>Celkem</b> není součet, protože se vrstvy překrývají.", "<b>Základna:</b> hrubý odhad nad zemí z teploty a rosného bodu. Zobrazuje se od 20 % nízké oblačnosti a při nízké inverzní oblačnosti je často chybný. Žlutá znamená: možná velmi nízko."])}<p>Před startem se vždy sám podívej nahoru.</p>`],
+  mos: () => ["MOSMIX na místě", `<p>MOSMIX je bodová předpověď německé meteorologické služby. Bere modely ICON a ECMWF a opravuje je podle zkušeností ze skutečných měření pro stanici v tvém okolí.</p>${li(["Barevný řádek je MOSMIX, pod ním je pro porovnání ICON šedě.", "Když oba říkají totéž, můžeš předpovědi víc věřit.", "Pokud MOSMIX čeká v letovém okně víc větru, než dovolují tvoje limity, zobrazí se nahoře varování.", "Stanice může být otevřenější nebo chráněnější než tvoje startoviště."])}<p>MOSMIX ovlivní Ano, Možná nebo Ne, jen když ho zapneš v porovnání modelů. Vítr ve výšce neposkytuje. Pro každé místo aplikace sama hledá nejbližší stanici do 30 km. Pokud žádná není, tato karta chybí.</p>`],
+  therm: () => ["Termika", `<p>Slunce ohřívá zem a teplý vzduch stoupá v bublinách. Pod motorovým padákem to cítíš jako házení, stoupání a klesání.</p>${li([`${col('h0', "Klid:")} téměř nic necítíš, příjemné pro motorové létání.`, `${col('h1', "Slabá:")} od ${de(TH[0])} m/s, trochu to houpe.`, `${col('h2', "Mírná:")} od ${de(TH[1])} m/s, výrazně neklidné, méně příjemné.`, `${col('h3', "Silná:")} od ${de(TH[2])} m/s, možná silná turbulence, raději počkej na klidnější hodiny.`])}<p>Číslo je průměr. Jednotlivé stoupavé proudy mohou být asi dvakrát silnější. Vypočteno z ohřevu země a výšky promíchaného vzduchu v modelu GFS, stupně jsou moje orientační hodnoty.</p><p>Silná termika se bere jako hraniční, pak je výsledek nejvýše „Možná“. „Nejlépe“ vždy upřednostňuje klidné hodiny. Klid bývá brzy ráno a večer.</p><p>Neklidný vzduch dělá i vítr nad stromy a kopci. To najdeš u „Nárazy“, ne zde.</p>`],
+  luft: () => ["Vzduch a oblačnost", li([`<b>Pocitově za letu:</b> nejchladnější hodina s náporem vzduchu, zobrazuje se do 10 °C.`, "<b>Rozdíl od rosného bodu:</b> teplota minus rosný bod. Čím menší, tím vlhčí vzduch. Pod 2 °C může vzniknout mlha.", "<b>Základna oblačnosti:</b> hrubě vypočtená z rozdílu od rosného bodu. Při nízké inverzní oblačnosti často chybná, proto se podívej nahoru.", "<b>QNH:</b> tlak na hladině moře pro nastavení výškoměru.", "<b>Nulová izoterma:</b> výška, od které mrzne.", "<b>CAPE:</b> energie pro bouřky a silnou termiku. Pod 200 klid, od 200 opatrně, nad 500 neletové."])],
+  links: () => ["Zkontrolovat před startem", `<p>Obě tlačítka otevřou Windy pro tvoje místo.</p>${li(["<b>Mapa větru:</b> vítr v celém regionu", "<b>Srážkový radar:</b> kde právě prší"])}<p>Aplikace nekontroluje vzdušný prostor ani NOTAM. To musíš před každým letem udělat sám.</p>`],
+  set: () => ["Limity a křídlo", `<p>Zde určíš, odkdy je hodnota žlutá nebo červená. Podle toho se řídí všechny barvy i Ano nebo Ne.</p>${li(["<b>zelená do:</b> až sem je vše v pořádku", "<b>žlutá do:</b> až sem hraniční, výš červená", "<b>Nárazovitost:</b> nárazy minus průměrný vítr", "<b>Vlastní rychlost:</b> tvoje rychlost za bezvětří, jednou se zavřenými a jednou s otevřenými trimy. Jen pro „Tvoje rychlost“ a pocitovou teplotu, ne pro Ano nebo Ne"])}<p>„Výchozí“ vrátí vše na počáteční hodnoty.</p>`] };
+function info(k) { const [t, b] = INFO[k](); $('#ih').textContent = t; $('#ib').innerHTML = b; $('#info').showModal(); $('#ib').scrollTop = 0; }
+window.closeInfo = () => { for (const k of ['#info', '#pick']) if ($(k).open) { $(k).close(); return true; } return false; }; // für die Zurück-Taste
+const RI = { therm: 'therm', alt: 'wind', gust: 'gust', spread: 'gust', ground: 'flag', rain: 'rain', storm: 'storm', vis: 'eye', cloud: 'cloud' };
+function why(d) {
+  const re = reasons(d);
+  return `<section>${head(d.v === 'JA' ? 'check' : 'note', d.v === 'JA' ? "Na co si dát pozor?" : "Proč?", '', 'why')}<ul class="why">${re.map(x => `<li><span class="b t${x.L}">${ico(RI[x.k])}</span><div>${x.t}<small>${x.h}</small></div><em class="t${x.L}">${x.L === 2 ? "Příliš" : "Hranice"}</em></li>`).join('')
+    || `<li><span class="b t0">${ico('check')}</span><div>${d.rows.some(r => r.vis == null) ? "Vítr a déšť v zeleném (dohlednost: žádná data)" : "Vítr, déšť a dohlednost v zeleném"}</div><em class="t0">Dobré</em></li>`}</ul></section>`;
+}
+const LV = [1500, 1000, 750, 500, 300, 150, 80, 10], altL = (v, z) => { const l = z === 10 ? LIM.ground : LIM.alt; return v <= l[0] ? 0 : v <= l[1] ? 1 : 2; }; // 10 m = Bodenwind
+const bestHour = d => (['best', 'mid', 'marg'].map(t => d.rows.find(r => r.tier === t)).find(Boolean) || d.rows[0]).T;
+function air(d) { // Höhenprofil und Tempo für eine wählbare Stunde
+  const h = raw.models.icon_seamless.hourly, tab = LV.map(z => [z, d.rows.map(r => profile(h, r.i, d.elev, z))]).filter(x => x[1].some(Boolean));
+  if (!tab.length) return '';
+  const T = d.rows.some(r => r.T === hour) ? hour : bestHour(d), k = d.rows.findIndex(r => r.T === T);
+  const top = Math.max(LIM.alt[1] * 1.4, ...tab.flatMap(x => x[1]).filter(Boolean).map(w => w.v)), pc = v => (Math.min(Math.max(v, 0), top) / top * 100).toFixed(1);
+  const chips = `<div class="hrs" role="group" aria-label="Zvolit čas">${d.rows.map(r => `<button data-h="${r.T}" aria-pressed="${r.T === T}"><i class="${r.tier}"></i>${hr(r.T)}</button>`).join('')}</div>`;
+  const prof = tab.map(([z, c]) => { const w = c[k]; return `<div class="pr"><span>${z} m</span><div class="tk">${w ? `<i class="f${altL(w.v, z)}" style="width:${pc(w.v)}%"></i>` : ''}</div><span class="wd">${w ? arrow(w.d) + dirN(w.d) : ''}</span><b>${w ? r0(w.v) : '–'}</b></div>`; }).join('');
+  const lim = LIM.alt.map((v, i) => `<u class="l${i}" style="left:${pc(v)}%"><s>${v}</s></u>`).join('');
+  const full = `<details class="tab"><summary>Všechny hodiny v tabulce</summary><div class="sc"><table class="m"><tr><th>Čas</th>${d.rows.map(r => `<th>${hr(r.T)}</th>`).join('')}</tr>${tab.map(([z, c]) => `<tr><th scope="row">${z} m</th>${c.map(w => w ? `<td class="t${altL(w.v, z)}">${arrow(w.d)}${r0(w.v)}</td>` : '<td class="tn">–</td>').join('')}</tr>`).join('')}</table></div></details>`;
+  const V = VS ? [["Trim zavřený", VA], ["Trim otevřený", VS]] : [["Rychlost", VA]], slow = V.map(() => 999), m = V.at(-1)[1], mn = v => r0(v).toString().replace('-', '−');
+  const sp = tab.filter(x => [500, 300, 150].includes(x[0]) && x[1][k]).map(([z, c]) => `<div class="sp"><h3>${z} m</h3>${V.map(([n, v], i) => {
+    const a = v - c[k].v, l = a >= 20 ? 0 : a >= 10 ? 1 : 2; slow[i] = Math.min(slow[i], a);
+    return `<div><span>${n}</span><div class="tk"><i class="f${l}" style="width:${Math.max(0, Math.min(100, a / m * 100)).toFixed(1)}%"></i></div><b>${mn(a)}</b><em>${r0(v + c[k].v)}</em></div>`; }).join('')}</div>`).join('');
+  const slowT = slow.at(-1) <= 0 ? "Proti větru nepostupuješ" : !VS ? `Proti větru alespoň ${r0(slow[0])} km/h` : slow[0] <= 0 ? "Proti větru jen s otevřenými trimy" : `Proti větru ${r0(slow[0])} až ${r0(slow[1])} km/h`;
+  return `<div id="air">${fold('air', 'wind', "Vítr ve výškách", `Nejvýše ${r0(Math.max(...shown(d).map(r => r.alt)))} km/h do ${refT()}`, 'air', `<p class="s ld">ICON v km/h, výška nad zemí</p>${chips}<div class="prof"><div class="lm"><span></span><div>${lim}</div><span></span><b></b></div>${prof}</div>
+<div class="lg"><span><i class="f0"></i>do ${LIM.alt[0]}</span><span><i class="f1"></i>do ${LIM.alt[1]}</span><span><i class="f2"></i>nad ${LIM.alt[1]}</span><span>Pro 10 m platí tvoje limity větru u země (${LIM.ground.join(" a ")}).</span><span>Šipka ukazuje, kam vítr fouká.</span></div>${d.rows[k].sh ? `<p class="sj"><b>Střih větru v ${hr(T)} h:</b> u země ${r0(d.rows[k].gi)} km/h, ${shearT(d.rows[k].sh)}.</p>` : ''}${full}`, 'sky')}
+${sp ? fold('tempo', 'speed', `Rychlost v ${hr(T)} h`, slowT, 'tempo', `<p class="s ld">km/h nad zemí, při ${r0(VA)}${VS ? " (trimy zavřené) a " + r0(VS) + " (trimy otevřené)" : ''} km/h vlastní rychlosti</p><div class="sp spk"><div><span></span><span></span><b>proti</b><em>po</em></div></div>${sp}<p class="s">Proti větru: zelená od 20, žlutá od 10, pod tím červená. Při 0 nebo méně už nepostupuješ.</p>`) : ''}</div>`;
+}
+const CL = 'M8.5 19a5.5 5.5 0 0 1 .7-11 8 8 0 0 1 15 2.5A4.5 4.5 0 0 1 24 19z';
+const WX = { // Wettersymbole
+  sun: '<circle cx="16" cy="16" r="6.5" fill="#f5a300"/><path d="M16 3v4M16 25v4M3 16h4M25 16h4M6.8 6.8l2.8 2.8M22.4 22.4l2.8 2.8M25.2 6.8l-2.8 2.8M9.6 22.4l-2.8 2.8" stroke="#f5a300" stroke-width="2.4" stroke-linecap="round"/>',
+  part: '<circle cx="12" cy="11" r="6" fill="#f5a300"/><path d="M11 26a5.5 5.5 0 0 1 .6-11 7 7 0 0 1 13 2.2A4.5 4.5 0 0 1 24 26z" fill="#fff" stroke="#5f7888" stroke-width="1.6"/>',
+  cloud: `<path transform="translate(0 4)" d="${CL}" fill="#8fa4b1" stroke="#4c6373" stroke-width="1.6"/>`,
+  fog: '<path d="M5 9h22M8 14.5h19M5 20h17M9 25.5h18" stroke="#6b8290" stroke-width="2.6" stroke-linecap="round"/>',
+  rain: `<path d="${CL}" fill="#8fa4b1" stroke="#4c6373" stroke-width="1.6"/><path d="M11 23l-2 5M17 23l-2 5M23 23l-2 5" stroke="#1f78b4" stroke-width="2.4" stroke-linecap="round"/>`,
+  snow: `<path d="${CL}" fill="#b9c8d1" stroke="#4c6373" stroke-width="1.6"/><path d="M10 24v.1M16 24v.1M22 24v.1M13 28v.1M19 28v.1" stroke="#1f78b4" stroke-width="3.2" stroke-linecap="round"/>` };
+const wx = r => { const c = r.code; return c === 45 || c === 48 ? ['fog', "Mlha"] : (c >= 71 && c <= 77) || c === 85 || c === 86 ? ['snow', "Sníh"] : c >= 95 ? ['rain', "Bouřka"] : c >= 51 ? ['rain', "Déšť"] : r.cloud == null ? ['cloud', "bez údaje"] : r.cloud < 25 ? ['sun', "slunečno"] : r.cloud < 75 ? ['part', "částečně oblačno"] : ['cloud', "zataženo"]; };
+const GRAY = [['#d3ebfa', '#14384d'], ['#b9d3e2', '#14384d'], ['#9db5c3', '#0f2a3a'], ['#5d7584', '#fff'], ['#435866', '#fff']];
+function clouds(d) { // Himmel als Schnittbild: oben hohe, unten tiefe Wolken
+  if (!d.rows.length || d.rows.every(r => r.cloud == null)) return '';
+  const R = d.rows, mean = R.reduce((a, r) => a + (r.cloud || 0), 0) / R.length, low = Math.max(...R.map(r => r.low || 0));
+  const word = mean < 15 ? "Většinou jasná obloha" : mean < 40 ? "Většinou slunečno" : mean < 70 ? "Proměnlivá oblačnost" : mean < 90 ? "Většinou oblačno" : "Téměř stále zataženo";
+  const cell = v => {
+    if (v == null) return '<td class="tn">–</td>';
+    const [b, f] = GRAY[v < 15 ? 0 : v < 40 ? 1 : v < 65 ? 2 : v < 88 ? 3 : 4], k = v < 5 ? 0 : .5 + v * .006; // Wolke wächst mit der Bedeckung
+    return `<td style="background:${b};color:${f}"><svg class="cl" viewBox="0 0 34 20" aria-hidden="true">${k ? `<path transform="translate(${(17 - 16.2 * k).toFixed(1)} ${(10 - 11 * k).toFixed(1)}) scale(${k.toFixed(2)})" d="${CL}" fill="#fff"/>` : ''}</svg>${r0(v)}</td>`;
+  };
+  const row = (n, s, k) => `<tr><th scope="row"><b>${n}</b>${s}</th>${R.map(r => cell(r[k])).join('')}</tr>`;
+  return `${fold('wolken', 'cloud', "Oblačnost", `${word}, nízká do ${r0(low)} %`, 'wolken', `<div class="sc"><table class="m sky2"><tr><th>Čas</th>${R.map(r => `<th>${hr(r.T)}</th>`).join('')}</tr>
+<tr><th scope="row"><b>Počasí</b></th>${R.map(r => { const [k, n] = wx(r); return `<td class="wx"><svg viewBox="0 0 32 32" fill="none" role="img" aria-label="${n}">${WX[k]}</svg></td>`; }).join('')}</tr>
+${row("Vysoká", "od 8 km", 'high')}${row("Střední", '3–8 km', 'mid')}${row("Nízká", "do 3 km", 'low')}
+<tr><th scope="row"><b>Celkem</b></th>${R.map(r => `<td class="tn"><b>${r0(r.cloud)}</b></td>`).join('')}</tr>
+<tr><th scope="row"><b>Základna</b>cca, metry</th>${R.map(r => `<td class="${r.probs.cloud ? 't1' : 'tn'}">${r.base == null || (r.low || 0) < 20 ? '–' : Math.round(r.base / 50) * 50}</td>`).join('')}</tr></table></div><p class="s">Pokrytí v procentech (ICON). Čím tmavší pole, tím víc oblačnosti. Místní čas.</p>`)}`;
+}
+function mosmix(d) { // Punktprognose neben ICON
+  const R = d.rows, m = raw.mos; if (!m || !R.some(r => r.mos)) return '';
+  const lv = (v, k) => v == null ? 'tn' : v <= LIM[k][0] ? 't0' : v <= LIM[k][1] ? 't1' : 't2';
+  const V = R.filter(r => r.mos && r.mos.gu != null), df = V.length ? V.reduce((a, r) => a + r.mos.gu - r.gui, 0) / V.length : 0;
+  const say = !V.length ? "Nárazy neudává" : Math.abs(df) < 3 ? "Nárazy zhruba jako ICON" : `Nárazy o ${r0(Math.abs(df))} km/h ${df > 0 ? "silnější" : "slabší"} než ICON`;
+  const row = (n, s, f) => `<tr><th scope="row"><b>${n}</b>${s}</th>${R.map(f).join('')}</tr>`, two = (n, k, l) => row(n, 'MOSMIX', r => `<td class="${lv(r.mos && r.mos[k], l)}">${r0(r.mos && r.mos[k])}</td>`) + `<tr class="vs"><th scope="row">ICON</th>${R.map(r => `<td>${r0(r[k + 'i'])}</td>`).join('')}</tr>`;
+  return `${fold('mos', 'flag', "MOSMIX na místě", say, 'mos', `<p class="s ld">Nejbližší meteostanice, vzdálená ${m.km < 1 ? "méně než 1" : r0(m.km)} km</p><div class="sc"><table class="m sky2"><tr><th>Čas</th>${R.map(r => `<th>${hr(r.T)}</th>`).join('')}</tr>
+${two("Zem", 'g', 'ground')}${V.length ? two("Nárazy", 'gu', 'gust') : ''}${row("Déšť", "procent", r => `<td class="tn">${r0(r.mos && r.mos.pp)}</td>`)}${row("Dohlednost", 'km', r => { const v = r.mos && r.mos.vis; return `<td class="${v == null ? 'tn' : v < 1500 ? 't2' : v < 3000 ? 't1' : 'tn'}">${v == null ? '–' : v >= 10000 ? '>10' : de(v / 1000)}</td>`; })}
+</table></div><button class="btn g mb" data-m="${esc(m.id)}">Graf na mosmix.de</button>`)}`;
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (!b) return; const u = 'https://mosmix.de/online.html#/' + encodeURIComponent(b.dataset.m) + '/start'; native ? native.open(u) : window.open(u, '_blank', 'noopener'); });
+const THN = ["Klid", "Slabá", "Mírná", "Silná"];
+function calm(d) { // ein Satz: wann ist die Luft ruhig?
+  const R = d.rows.filter(r => r.th != null); if (!R.length) return '';
+  const hi = R.filter(r => thL(r.th) >= 1); if (!hi.length) return R.some(r => r.gu > LIM.gust[0] || r.gu - r.g > LIM.spread[0]) ? "Téměř žádná termika, ale neklidné kvůli nárazům" : "Téměř žádná termika, vzduch zůstává klidný";
+  const m = Math.max(...hi.map(r => thL(r.th)));
+  return `Termika ${['', "slabá", "mírná", "silná"][m]}, neklid asi ${spans(hi.map(r => r.T))}`;
+}
+function thermik(d) {
+  const R = d.rows; if (!R.some(r => r.th != null)) return '';
+  const max = Math.max(3, ...R.map(r => r.th || 0));
+  return `${fold('therm', 'therm', "Termika", calm(d), 'therm', `<div class="sc"><div class="th">${R.map(r => { const l = r.th == null ? 'x' : thL(r.th); return `<div><b>${r.th == null ? '–' : de(r.th)}</b><span><i class="h${l}" style="height:${((r.th || 0) / max * 100).toFixed(0)}%"></i></span><em>${hr(r.T)}</em><small>${r.th == null || l === 0 ? '–' : Math.round(r.top / 100) * 100}</small></div>`; }).join('')}</div></div>
+<div class="lg">${THN.map((n, i) => `<span><i class="h${i}"></i>${n}${i ? ` od ${de(TH[i - 1])}` : ''}</span>`).join('')}</div><p class="s">Nahoře: typické stoupání v m/s (GFS). Dole: čas a jak vysoko termika zhruba sahá, v metrech nad zemí.</p>`)}`;
+}
+function compare(d) {
+  const ms = Object.keys(MODELS).map(m => ({ ...(d.models.find(x => x.m === m) || { m, v: '?' }), n: MODELS[m].name, by: MODELS[m].by }));
+  const sw = (m, n) => `<label class="us"><span>${USE.includes(m) ? "počítá se" : "nepočítá se"}</span><input type="checkbox" role="switch" data-u="${m}" aria-label="Započítat ${n}"${USE.includes(m) ? ' checked' : ''}></label>`;
+  const top = Math.max(LIM.alt[1] * 1.4, ...ms.filter(x => x.alt).map(x => x.alt[1])), pc = v => Math.min(100, v / top * 100);
+  return `${fold('cmp', 'layers', "Porovnání modelů", votes(d) || "Co každý model říká o větru", 'cmp', `<p class="s ld">Jen vítr, ${d.k === 0 && d.v !== 'VORBEI' ? "zbytek dne" : "celý den"}. Pruhy: vítr v ${refT()} nad zemí</p>
+${ms.map(x => `<div class="mo${USE.includes(x.m) ? '' : ' off'}"><div class="mt"><b>${x.n}</b><small>${x.by}</small>${x.v && x.v !== '?' ? `<em class="${x.v}">${VT[x.v]}</em>` : ''}${sw(x.m, x.n)}</div>${x.alt ? `<div class="tk">${LIM.alt.map((v, i) => `<u class="l${i}" style="left:${pc(v).toFixed(1)}%"></u>`).join('')}<i class="f${altL(x.alt[1])}" style="left:${Math.min(97, pc(x.alt[0])).toFixed(1)}%;width:${Math.max(3, pc(x.alt[1]) - pc(x.alt[0])).toFixed(1)}%"></i></div>
+<div class="mv">${x.g ? `<span>Zem <b>${range(x.g)}</b></span><span>Nárazy <b>${range(x.gu)}</b></span>` : ''}<span>Výška <b>${range(x.alt)}</b></span></div>` : "<div class=\"mv\">žádná data pro tento den</div>"}</div>`).join('')}
+${raw.mos ? `<div class="mo${USE.includes('mos') ? '' : ' off'}"><div class="mt"><b>MOSMIX</b><small>Stanice DWD</small>${sw('mos', 'MOSMIX')}</div><div class="mv">Počítá se jen pro zem a nárazy, často přísnější</div></div>` : ''}
+<p class="s" id="um" role="status">Vše v km/h. Přepínači volíš, co se počítá pro Ano nebo Ne. Čárky v pruhu jsou tvoje limity (${LIM.alt[0]} a ${LIM.alt[1]}).</p>`)}`;
+}
+function sunArc(d) {
+  const n = nowL(), f = (n - d.rise) / (d.sset - d.rise), on = d.k === 0 && f >= 0 && f <= 1, a = Math.PI * (1 - f), x = 160 + 130 * Math.cos(a), y = 104 - 88 * Math.sin(a);
+  return `<div class="sun"><svg viewBox="0 0 320 112" role="img" aria-label="Slunce od ${hm(d.rise)} do ${hm(d.sset)}"><path d="M30 104A130 88 0 0 1 290 104z" fill="#fff" opacity=".35"/><path d="M30 104A130 88 0 0 1 290 104" fill="none" stroke="#b56a00" stroke-width="2.5" stroke-dasharray="2 7" stroke-linecap="round"/><path d="M8 104H312" stroke="#8a5200" stroke-width="2" stroke-linecap="round"/>${on ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="11" fill="#f08a00" stroke="#fff" stroke-width="3"/>` : ''}<text x="160" y="80" text-anchor="middle" font-size="26" font-weight="700" fill="#2f1c00">${Math.floor((d.sset - d.rise) / H)} h ${Math.round((d.sset - d.rise) % H / MIN)} min</text><text x="160" y="97" text-anchor="middle" font-size="13" fill="#5a3600">Denní světlo</text></svg>
+<div class="st"><div>Východ<b>${hm(d.rise)}</b></div><div>Západ<b>${hm(d.sset)}</b></div><div>+30 min<b>${hm(d.end)}</b></div><div>Soumrak<b>${hm(d.civil)}</b></div></div></div>`;
+}
+function more(d) {
+  const v = d.wins.length ? d.rows.filter(r => ['best', 'mid', 'marg'].includes(r.tier)) : d.rows, R = v.length ? v : d.rows, g = k => { const a = R.map(r => r[k]).filter(x => x != null); return a.length ? [Math.min(...a), Math.max(...a)] : null; };
+  const t = g('t2'), b = g('base'), rows = [];
+  const add = (i, n, s, x) => rows.push(`<div>${ico(i)}<span>${n}</span><b>${x}</b>${s ? `<small>${s}</small>` : ''}</div>`);
+  if (t) { add('temp', "Teplota", '', range(t) + ' °C'); if (t[0] <= 10) { const c = 13.12 + .6215 * t[0] + (.3965 * t[0] - 11.37) * VA ** .16; add('wind', "Pocitově za letu", `při náporu vzduchu ${r0(VA)} km/h blízko země`, r0(c) + ' °C'); } }
+  const s = R.map(r => r.t2 != null && r.td != null ? r.t2 - r.td : null).filter(x => x != null); if (s.length) add('drop', "Rozdíl od rosného bodu", "pod 2 °C roste riziko mlhy", de(Math.min(...s)) + ' °C');
+  if (g('cloud')) add('cloud', "Oblačnost", "nízká oblačnost: " + range(g('low')) + ' %', range(g('cloud')) + ' %');
+  if (b) add('base', "Základna oblačnosti", "hrubý odhad, nepřesný při nízké inverzní oblačnosti", `~${Math.round(b[0] / 50) * 50} m`);
+  if (g('qnh')) add('gauge', 'QNH', 'hPa', range(g('qnh'))); if (g('frz')) add('snow', "Nulová izoterma", "nad mořem", Math.round(g('frz')[0] / 50) * 50 + ' m');
+  if (g('cape')) add('storm', 'CAPE', "Energie bouřek, od 200 opatrně", r0(g('cape')[1]) + ' J/kg');
+  return `${fold('sun', 'sun', "Slunce", d.sset - d.rise > 23.9 * H ? "Půlnoční slunce, nezapadá" : `Východ ${hm(d.rise)}, západ ${hm(d.sset)}`, 'sun', `<p class="s ld">Letová okna končí nejpozději 30 min po západu slunce</p>${sunArc(d)}`)}${fold('luft', 'temp', "Vzduch a oblačnost", [t && range(t) + ' °C', g('qnh') && 'QNH ' + range(g('qnh'))].filter(Boolean).join(', ') || "Teplota, oblačnost, tlak", 'luft', `<p class="s ld">${d.wins.length ? "Pro letové okno" : "Pro zobrazené hodiny"}</p><div class="gr">${rows.join('')}</div>`)}`;
+}
+const LINKS = () => [["Mapa větru", 'Windy, ICON-D2', `https://www.windy.com/${LAT}/${LON}?iconD2,${LAT},${LON},10`], ["Srážkový radar", 'Windy', `https://www.windy.com/-Weather-radar-radar?radar,${LAT},${LON},9`]];
+const LI = ['map', 'radar'];
+// Einmal bestätigen, danach steht der Hinweis dauerhaft bei „Vor dem Start prüfen“
+const duty = () => store.get('ok') ? '' : `<section class="ask duty" id="duty"><h2>Nejdřív si přečti</h2><p>Tato aplikace je jen pomůcka. <b>Před každým letem si musíš počasí ověřit sám</b>, i při „Ano“.</p><p>Předpovědi a výpočty mohou být chybné, zastaralé nebo neúplné. Všechny údaje jsou bez záruky. O startu rozhoduješ sám.</p><button class="btn" data-ok>Rozumím</button></section>`;
+document.addEventListener('click', e => { if (e.target.closest('[data-ok]')) { store.set('ok', 1); $('#duty').remove(); scrollTo(0, 0); } });
+const links = () => `<section class="links">${head('check', "Zkontrolovat před startem", '', 'links')}<p class="dy"><b>Počasí si vždy ověř sám.</b> Všechny údaje v aplikaci jsou bez záruky.</p><div>${LINKS().map((l, i) => `<button data-l="${i}">${ico(LI[i])}<b>${l[0]}</b><small>${l[1]}</small></button>`).join('')}</div></section>`;
+
+function render(err) {
+  if (fresh) { $('#msg').innerHTML = ''; $('#st').textContent = "Chybí místo"; $('#app').innerHTML = "<section class=\"ask\"><h2>Kde létáš?</h2><p>Zvol svoje startoviště. Pro něj aplikace vypočítá letové počasí.</p><button class=\"btn\" data-w>Zvolit místo</button></section>"; return; }
+  let msg = err ? `<div class="warn">${err}</div>` : ''; // err kommt nur aus trouble()
+  if (!raw) { $('#msg').innerHTML = msg; $('#st').textContent = err ? "Žádná data" : "Načítání …"; return; }
+  const now = nowL(), L = toLocal(raw.at), age = ((window.__now || Date.now()) - raw.at) / H, old = age > 6;
+  let days; try { days = evaluate(raw, now, LIM); } catch (e) { days = null; }
+  if (!days || days.every(d => d.v === '?' || d.v === 'VORBEI')) { $('#msg').innerHTML = msg + `<div class="warn">${(raw.models.icon_seamless || {}).elevation + REF > 3000 ? "Tvoje místo leží tak vysoko, že do tvojí letové výšky nejsou data o větru. Zvol níže položené místo nebo dole v „Moje limity a moje křídlo“ obnov výchozí hodnoty." : days && days.slice(1, 4).every(dark) ? "Den je na tvém místě teď příliš krátký pro letové okno." : "Uložená data jsou příliš stará nebo neúplná. Obnov je."}</div>`; $('#app').innerHTML = ''; $('#st').textContent = "Žádná aktuální data"; return; }
+  if (old) msg += `<div class="warn old">Pozor: data jsou ${Math.round(age)} h stará. Nerozhoduj se podle nich, nejdřív je obnov.</div>`;
+  const miss = raw.failed.filter(m => USE.includes(m)).map(m => MODELS[m].name); if (raw.mosErr) miss.push('MOSMIX'); if (miss.length) msg += `<div class="warn">Nenačteno: ${esc(miss.join(', '))}. Výsledek vychází z ostatních zdrojů.</div>`;
+  $('#msg').innerHTML = msg;
+  $('#st').textContent = dayStart(L) === dayStart(now) ? `Stav ${hm(L)}` : `Stav ${WD[new Date(L).getUTCDay()]} ${hm(L)}`;
+  last = days; tell(days);
+  const d = days[sel ?? 0];
+  view = d;
+  $('#app').innerHTML = duty() + alerts() + hero(d, days, old) + measured(d) + `<div class="days">${days.map(x => `<button data-d="${x.k}" aria-pressed="${x === d}">${x.k ? WD[new Date(x.day).getUTCDay()] : "Dnes"}<b>${new Date(x.day).getUTCDate()}.</b><span class="${x.v === '?' ? 'x' : x.v}">${{ JA: "Ano", VIELLEICHT: "Možná", NEIN: "Ne", VORBEI: "Už ne", '?': '?' }[x.v]}</span></button>`).join('')}</div>` + ask()
+    + `<div id="tq"><b>Líbí se ti aplikace?</b><button data-tip="kaffee"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 11.5h1.5a2.5 2.5 0 0 1 0 5H17M8 3.5v2.5M13 3.5v2.5"/></svg>Káva</button><button data-tip="mail"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H11l-4.5 4v-4H4zM8 9h8M8 12h5"/></svg>Názor</button></div>`
+    + (d.rows.length ? `<button id="al" aria-expanded="${!!OPEN.length}"><span>${allT()}</span><svg class="cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>` + kpis(d) + hours(d) + why(d) + mosmix(d) + thermik(d) + clouds(d) + air(d) + compare(d) + more(d) : '') + links();
+  if ($('#pick').open) places();
+}
+document.addEventListener('click', e => {
+  const iq = e.target.closest('[data-i].q-i'); if (iq) { info(iq.dataset.i); return; }
+  if (e.target.id === 'info' || e.target.closest('#ix')) { closeInfo(); return; }
+  const b = e.target.closest('[data-d]'), q = e.target.closest('[data-h]'), l = e.target.closest('[data-l]');
+  if (q && view) {
+    const x = $('.hrs').scrollLeft, open = $('#air .tab').open; hour = +q.dataset.h; $('#air').outerHTML = air(view);
+    $('.hrs').scrollLeft = x; $('#air .tab').open = open; $(`[data-h="${hour}"]`).focus({ preventScroll: true });
+  }
+  if (b) { sel = +b.dataset.d; render(''); $(`[data-d="${sel}"]`).focus({ preventScroll: true }); }
+  if (l) { const u = LINKS()[l.dataset.l][2]; native ? native.open(u) : window.open(u, '_blank', 'noopener'); }
+});
+$('#rl').onclick = load;
+
+// ---- Widget und Meldungen (nur in der Android-App)
+let last = null, cfg = store.get('note'); // null: noch nicht gefragt
+const app = !!(native && native.save), conf = () => ({ ...NOTE, ...cfg });
+function tell(days) { // Ergebnis an Android weitergeben
+  if (app) native.save(JSON.stringify({ at: days ? raw.at : 0, place: place.name, tz: TZ, note: conf().on, hour: conf().hour, days: (days || []).filter(d => d.v !== '?').map(d => brief(d, place.dirs)) }));
+}
+function report() { // im Hintergrund: Meldung fällig?
+  if (!last) return false;
+  const W = USE.filter(k => MODELS[k]), n = notice(last, nowL(), conf(), store.get('sent'), place.name, W.filter(k => raw.models[k]).length, W.length, place.dirs);
+  if (n && native.notify(n.title, n.text)) store.set('sent', n.sent);
+  return true;
+}
+const ask = () => app && !cfg ? `<section class="ask"><h2>Mám dát vědět, když bude letové počasí?</h2><p>Večer v 18:00, pokud můžeš druhý den letět. Jinak telefon mlčí.</p><button class="btn" data-n="yes">Ano, prosím</button><button class="btn g" data-n="no">Ne</button></section>` : '';
+function setNote(c) { cfg = { ...conf(), ...c }; store.set('note', cfg); showNote(); if (last) tell(last); }
+function showNote(msg) {
+  if (!app) return; $('#note').hidden = false; const c = conf(), ok = native.canNotify();
+  $('#no').checked = c.on; $('#nm').checked = c.maybe; $('#nh').value = c.hour; $('#nd').hidden = !c.on;
+  $('#nw').hidden = !c.on || ok; $('#ns').textContent = msg || '';
+}
+window.onNotify = ok => showNote(ok ? '' : "Oznámení jsou v nastavení telefonu zablokovaná.");
+document.addEventListener('click', e => { const b = e.target.closest('[data-n]'); if (!b) return; setNote({ on: b.dataset.n === 'yes' }); if (cfg.on) native.askNotify(); render(''); });
+$('#no').onchange = e => { setNote({ on: e.target.checked }); if (cfg.on) native.askNotify(); render(''); };
+$('#nm').onchange = e => setNote({ maybe: e.target.checked }); $('#nh').onchange = e => setNote({ hour: +e.target.value });
+$('#nt').onclick = () => showNote(native.notify("Test: takto Flugwetter upozorňuje", "Pokud tohle čteš, oznámení na tvůj telefon chodí.") ? "Zkušební oznámení odesláno." : "Oznámení jsou v nastavení telefonu zablokovaná.");
+$('#ne').onclick = () => native.notifySettings();
+$('#nb').onclick = () => { if (!native.addWidget()) $('#wi').hidden = false; };
+function limForm() {
+  $('#va').value = String(VA).replace('.', DC); $('#vs').value = VS ? String(VS).replace('.', DC) : '';
+  $('#lim').innerHTML = "<span></span><small>zelená do</small><small>žlutá do</small>" + [['ground', "Vítr u země"], ['gust', "Nárazy"], ['spread', "Nárazovitost"], ['alt', "Ve výšce"]].map(([k, n]) => `<span>${n}</span>` + [0, 1].map(i => `<input inputmode="numeric" aria-label="${n} ${i ? "žlutá" : "zelená"} do" data-k="${k}" data-i="${i}" value="${LIM[k][i]}">`).join('')).join('');
+}
+$('#sv').onclick = () => {
+  const va = parseFloat($('#va').value.replace(',', '.')); if (!(va >= 20 && va <= 80)) { $('#le').textContent = "Zadej vlastní rychlost mezi 20 a 80 km/h."; return; }
+  const t = $('#vs').value.trim(), vs = t ? parseFloat(t.replace(',', '.')) : 0; if (t && !(vs >= va && vs <= 90)) { $('#le').textContent = "Rychlost s otevřenými trimy musí být alespoň taková jako se zavřenými, nejvýše 90 km/h."; return; }
+  const n = { ground: [], gust: [], spread: [], alt: [] }; document.querySelectorAll('#lim input').forEach(i => { n[i.dataset.k][+i.dataset.i] = parseFloat(i.value.replace(',', '.')); });
+  if (Object.values(n).some(([a, b]) => !(a > 0 && b >= a && b <= 100))) { $('#le').textContent = "Zadej čísla, „žlutá“ alespoň tak vysoká jako „zelená“."; return; }
+  LIM = n; store.set('lim', n); VA = va; store.set('va', va); VS = vs; store.set('vs', vs); $('#le').textContent = "Uloženo."; render('');
+};
+$('#df').onclick = () => { LIM = DEFAULT_LIM; store.set('lim', null); VA = 38; store.set('va', null); VS = 48; store.set('vs', null); setRef(REF0); store.set('ref', null); setUse(); store.set('use', null); limForm(); $('#le').textContent = "Výchozí hodnoty obnoveny."; render(''); };
+window.onAppResume = () => { showNote(); if (takeShared() || fresh) return; if (!raw || Date.now() - raw.at > 20 * MIN) { sel = null; load(); } render(''); };
+
+// ---- Ort wählen
+const f5 = v => String(Math.round(v * 1e5) / 1e5), fmt = p => `${de(p.lat, 4)} / ${de(p.lon, 4)}`;
+let map = null, pin = null, draft = null;
+function showPlace() { $('#pn').textContent = fresh ? "Žádné místo" : place.name; $('#pc').textContent = fresh ? "Pro celou Evropu, nejpřesněji v Německu a sousedních zemích" : fmt(place); $('#pb em').textContent = fresh ? "Zvolit místo" : "Změnit místo"; }
+document.addEventListener('click', e => { if (e.target.closest('[data-w]')) openPick(); });
+// ---- Meine Plätze: heute und morgen für alle gespeicherten Orte
+const OV = new Map(), pk = p => f5(p.lat) + ',' + f5(p.lon), clock = () => window.__now || Date.now();
+let ovJob = null;
+function withPlace(p, tz, fn) { const a = [LAT, LON, TZ]; setPlace(p.lat, p.lon, tz); try { return fn(); } finally { setPlace(...a); } } // Rechnung für einen anderen Ort
+const ovOk = p => { const e = OV.get(pk(p)); return e && clock() - e.at < H && (e.mosDone || !USE.includes('mos')); };
+function ovDays(p) {
+  if (samePlace(p, place)) return last;
+  const e = ovOk(p) && OV.get(pk(p)); if (!e) return null;
+  try { return withPlace(p, e.tz, () => evaluate(e, nowL(), LIM)); } catch { return null; }
+}
+let edit = false, gone = null; // Orte löschen: Modus und zuletzt gelöschter Ort {p, i}
+function places(ps = store.get('places') || []) {
+  const show = ps.length > 1 || (ps.length === 1 && (fresh || !samePlace(ps[0], place))) || !!gone; $('#pl').hidden = !show; if (!show) return;
+  const miss = new Set();
+  $('#pl').innerHTML = `<div class="plh"><h3>Moje místa</h3>${edit ? '' : "<span>Dnes</span><span>Zítra</span>"}</div>` + ps.map((p, i) => {
+    const d = ovDays(p), cur = !fresh && samePlace(p, place), src = cur ? raw : OV.get(pk(p)); if (d && src) src.failed.filter(m => USE.includes(m)).forEach(m => miss.add(MODELS[m].name));
+    const em = k => { const v = d && d[k] && d[k].v !== '?' ? d[k].v : ''; return `<em class="${v || 'x'}">${{ JA: "Ano", VIELLEICHT: "Možná", NEIN: "Ne", VORBEI: "Už ne" }[v] || (!d && (cur ? busy : ovJob) ? '…' : '–')}</em>`; };
+    const wd = d ? ["dnes", "zítra"].filter((_, k) => d[k] && d[k].v !== 'VORBEI' && misfit(d[k], p.dirs)) : [], sm = [cur && "právě zvoleno", wd.length && `ověř směr větru ${wd.join(" a ")}`].filter(Boolean).join(', ');
+    if (edit) return `<div class="pe"><b>${esc(p.name)}${cur ? "<small>právě zvoleno</small>" : ''}</b>${cur ? '' : `<button data-x="${i}" aria-label="Smazat ${esc(p.name)}">Smazat</button>`}</div>`;
+    return `<button data-p="${i}"${cur ? ' aria-current="true"' : ''}><b>${esc(p.name)}${sm ? `<small>${sm}</small>` : ''}</b>${em(0)}${em(1)}</button>`; }).join('')
+    + (edit ? '' : !ovJob && ps.some(p => !(!fresh && samePlace(p, place)) && !ovDays(p)) ? "<p class=\"s\">Pomlčka znamená: právě žádná data.</p>" : miss.size ? `<p class="s">Nenačteno: ${esc([...miss].join(', '))}.</p>` : '');
+  if (gone) $('#pl').innerHTML += `<div class="pe" role="status"><span>„${esc(gone.p.name)}“ smazáno</span><button id="un">Zpět</button></div>`;
+  $('#pl').innerHTML += `<button id="ed">${edit ? "Hotovo" : "Smazat místa"}</button>`;
+  $('#pl').onclick = e => {
+    const x = e.target.closest('[data-x]'), all = store.get('places') || [];
+    if (x) { const i = +x.dataset.x; gone = { p: all[i], i }; store.set('places', all.filter((_, k) => k !== i)); places(); $('#un').focus({ preventScroll: true }); return; }
+    if (e.target.closest('#un')) { all.splice(gone.i, 0, gone.p); store.set('places', all); gone = null; places(); $('#ed').focus({ preventScroll: true }); return; }
+    if (e.target.closest('#ed')) { edit = !edit; gone = null; places(); if ($('#ed')) $('#ed').focus({ preventScroll: true }); return; }
+    const b = e.target.closest('[data-p]'); if (b) { $('#pick').close(); usePlace(ps[b.dataset.p]); }
+  };
+}
+function overview() { // alle Plätze in einer Abfrage je Modell
+  if (ovJob) return; const todo = (store.get('places') || []).filter(p => (fresh || !samePlace(p, place)) && !ovOk(p)); if (!todo.length) return;
+  const at = clock(), got = todo.map(() => ({ at, models: {}, failed: [], mos: null, mosDone: false, tz: null }));
+  const all = { lat: todo.map(p => f5(p.lat)).join(','), lon: todo.map(p => f5(p.lon)).join(',') };
+  ovJob = (async () => {
+    await Promise.all(Object.keys(MODELS).map(async m => {
+      try { const j = JSON.parse(await net(withPlace(all, null, () => modelUrl(m, 2)))), a = Array.isArray(j) ? j : [j]; if (a.length !== todo.length || a.some(x => !x.hourly || !x.hourly.time)) throw Error("žádná data"); a.forEach((x, i) => { got[i].models[m] = { elevation: x.elevation, hourly: x.hourly }; got[i].tz = got[i].tz || x.timezone; }); }
+      catch { got.forEach(g => g.failed.push(m)); }
+    }));
+    if (USE.includes('mos')) await Promise.race([new Promise(r => setTimeout(r, 15e3)), Promise.all(todo.map(async (p, i) => {
+      const g = got[i], ic = g.models.icon_seamless; if (!ic) return;
+      try { const s = mosPick(JSON.parse(await net(withPlace(p, null, mosSources))).sources, ic.elevation ?? 140, at); if (s) { const w = JSON.parse(await net(mosUrl(s.src, at))).weather; g.mos = withPlace(p, g.tz, () => ({ id: s.id, km: s.km, rows: mosRows(w, s.src) })); } } catch { } // ohne Station zählen die Modelle allein
+    }))]);
+    todo.forEach((p, i) => { got[i].mosDone = USE.includes('mos'); if (got[i].models.icon_seamless) OV.set(pk(p), got[i]); });
+  })().catch(() => { }).then(() => { ovJob = null; if ($('#pick').open) places(); });
+}
+function usePlace(p) {
+  const first = fresh; fresh = false;
+  const known = (store.get('places') || []).find(x => samePlace(x, p));
+  place = { lat: +f5(p.lat), lon: +f5(p.lon), dirs: p.dirs || (known && known.dirs) || [], name: (p.name || '').trim().slice(0, 40) || "Moje značka" };
+  const all = [place, ...(store.get('places') || []).filter(x => !samePlace(x, place))].slice(0, 6);
+  store.set('place', place); store.set('places', all); showPlace();
+  if (!first && raw && samePlace(raw.loc || HOME, place)) { render(''); return; }
+  if (raw && raw.loc) OV.set(pk(raw.loc), { ...raw, mosDone: !raw.mosErr }); // für die Übersicht aufheben
+  setPlace(place.lat, place.lon); raw = null; sel = null; hour = null; $('#app').innerHTML = ''; busy = false; last = null; tell(null); render(''); load();
+}
+async function nameOf(p) { // Ortsname zur Markierung
+  try { const j = JSON.parse(await net(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&accept-language=${LANG}&lat=${f5(p.lat)}&lon=${f5(p.lon)}`)), a = j.address || {}; return a.village || a.hamlet || a.town || a.suburb || a.city || a.municipality || j.name || ''; } catch { return ''; }
+}
+let ddirs = []; // Windrichtungen in der Ortsauswahl
+function showDirs() { $('#dw').innerHTML = DIRS.map(x => `<button type="button" data-w8="${x}" aria-pressed="${ddirs.includes(x)}">${DIRT[DIRS.indexOf(x)]}</button>`).join(''); $('#dh').textContent = ddirs.length ? "Při jiném větru tě aplikace varuje." : "Nic nevybráno znamená: na směru nezáleží."; }
+$('#dw').onclick = e => { const b = e.target.closest('[data-w8]'); if (!b) return; const x = b.dataset.w8; ddirs = ddirs.includes(x) ? ddirs.filter(y => y !== x) : DIRS.filter(y => y === x || ddirs.includes(y)); showDirs(); $(`[data-w8="${x}"]`).focus({ preventScroll: true }); };
+function setDraft(p, name, move) {
+  const k = (store.get('places') || []).find(x => samePlace(x, p)), near = draft && Math.hypot(draft.lat - p.lat, (draft.lon - p.lon) * .65) < .02; // Markierung nur zurechtgeschoben: Richtungen behalten
+  ddirs = p.dirs || (k && k.dirs) || (near ? ddirs : []); showDirs(); $('#pu').textContent = !fresh && samePlace(p, place) ? "Uložit" : "Použít toto místo";
+  draft = { lat: p.lat, lon: p.lon }; $('#dn').value = name || ''; $('#dc').textContent = fmt(draft); $('#pu').disabled = false;
+  if (pin) { pin.setLatLng([p.lat, p.lon]); if (!map.hasLayer(pin)) pin.addTo(map); } if (map && move) map.setView([p.lat, p.lon], Math.max(map.getZoom(), 12));
+  if (!name) { const d = draft; $('#dn').placeholder = "Hledání názvu …"; nameOf(p).then(n => { if (draft !== d) return; $('#dn').placeholder = "Moje značka"; if (!$('#dn').value) $('#dn').value = n; }); }
+}
+function openPick(msg) {
+  $('#pick').showModal(); $('#sr').innerHTML = ''; $('#sq').value = ''; $('#pm').textContent = msg || '';
+  if (!map && window.L) {
+    map = L.map('map', { zoomControl: false }).setView([place.lat, place.lon], 12);
+    L.control.zoom({ position: 'topright', zoomInTitle: "Přiblížit", zoomOutTitle: "Oddálit" }).addTo(map);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: "© přispěvatelé OpenStreetMap" }).addTo(map); map.attributionControl.setPrefix('');
+    pin = L.marker([place.lat, place.lon], { draggable: true, alt: "Značka", icon: L.divIcon({ className: 'pin', iconSize: [40, 48], iconAnchor: [20, 46], html: '<svg viewBox="0 0 40 48"><path d="M20 46C8 31 4 25 4 18a16 16 0 0 1 32 0c0 7-4 13-16 28z" fill="#c22f25" stroke="#fff" stroke-width="2.5"/><circle cx="20" cy="18" r="6" fill="#fff"/></svg>' }) }).addTo(map);
+    map.on('click', e => { const w = e.latlng.wrap(); setDraft({ lat: w.lat, lon: w.lng }); }); pin.on('dragend', () => { const w = pin.getLatLng().wrap(); setDraft({ lat: w.lat, lon: w.lng }); });
+  }
+  if (map) { map.invalidateSize(); if (fresh) { map.setView([49.6, 11.5], 5); pin.remove(); } else map.setView([place.lat, place.lon], 12); }
+  draft = null; ddirs = []; showDirs();
+  if (fresh) { $('#pu').textContent = "Použít toto místo"; $('#dn').value = ''; $('#dn').placeholder = "Název místa"; $('#dc').textContent = "zatím žádné"; $('#pu').disabled = true; $('#pm').textContent = msg || ''; $('#ps').hidden = false; } else { $('#ps').hidden = true; setDraft(place, place.name); }
+  edit = false; gone = null; overview(); places(); $('#pick').scrollTop = 0;
+}
+let seek = null; // laufende Standortsuche: die Markierung zu Beginn
+function seeking(on) { $('#lo').disabled = on; $('#lo span').textContent = on ? "Hledání polohy …" : "Použít aktuální polohu"; }
+window.onLocate = (lat, lon, acc, err) => {
+  const s = seek; seek = null; seeking(false); if (!s || !$('#pick').open || draft !== s.draft) return; // inzwischen anders entschieden
+  if (err) { $('#pm').textContent = { nein: "Aplikace nemá přístup k poloze. Povolit ji můžeš v nastavení telefonu: Aplikace, Flugwetter, Oprávnění, Poloha.", aus: "Poloha je v telefonu vypnutá. Zapni ji a zkus to znovu." }[err] || "Poloha nenalezena. Zkus to znovu venku nebo klepni do mapy."; return; }
+  setDraft({ lat, lon }, '', true); $('#sr').innerHTML = ''; if (acc > 500) $('#pm').textContent = `Nalezeno jen přibližně (asi na ${acc < 1000 ? acc + ' m' : de(acc / 1000) + ' km'}). Podle potřeby posuň značku.`;
+};
+$('#lo').hidden = !(native && native.locate);
+$('#lo').onclick = () => { seek = { draft }; seeking(true); $('#pm').textContent = ''; native.locate(); };
+async function search(q) {
+  q = q.trim(); if (!q) return; $('#pm').textContent = '';
+  const c = parseCoords(q); if (c) { setDraft(c, '', true); $('#sr').innerHTML = ''; return; }
+  if (/https?:\/\//.test(q)) { fromLink(q); return; }
+  try {
+    const j = JSON.parse(await net(`https://geocoding-api.open-meteo.com/v1/search?count=6&language=${LANG}&name=${encodeURIComponent(q)}`)), a = j.results || [];
+    $('#sr').innerHTML = a.map((x, i) => `<button data-s="${i}"><b>${esc(x.name)}</b><small>${esc([x.admin3 || x.admin2, x.admin1, x.country].filter(Boolean).join(', '))}</small></button>`).join('');
+    $('#sr').onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; const x = a[b.dataset.s]; $('#sr').innerHTML = ''; $('#sq').blur(); setDraft({ lat: x.latitude, lon: x.longitude }, x.name, true); };
+    if (!a.length) $('#pm').textContent = "Místo nenalezeno. Klepni místo toho do mapy.";
+  } catch (e) { $('#pm').textContent = "Hledání se nezdařilo (" + e.message + ').'; }
+}
+async function fromLink(text) { // geteilter Text aus Google Maps
+  const url = (/https?:\/\/\S+/.exec(text) || [])[0], first = text.split('\n')[0].replace(/https?:\/\/\S+/, '').trim();
+  let c = parseCoords(url || text) || parseCoords(first);
+  if (!c && url && native) { const id = ++seq; try { c = parseCoords(await new Promise((a, b) => { pend[id] = [a, b]; native.resolve(id, url); })); } catch { } }
+  if (c) { const n = /^(abgelegte|gesetzte|dropped|markierung)/i.test(first) || parseCoords(first) ? '' : first; if ($('#pick').open) { setDraft(c, n, true); return; } usePlace({ ...c, name: n || await nameOf(c) }); return; }
+  if (!$('#pick').open) openPick(); $('#pm').textContent = "Sdílený odkaz neobsahoval souřadnice. Vyhledej místo nahoře nebo klepni do mapy."; if (first) $('#sq').value = first;
+}
+function takeShared() { const t = native && native.takeShared ? native.takeShared() : ''; if (!t) return false; const c = parseCoords(t); render(''); if (c && !/https?:/.test(t)) nameOf(c).then(n => usePlace({ ...c, name: n })); else fromLink(t); return true; }
+$('#pb').onclick = () => openPick(); $('#px').onclick = () => $('#pick').close();
+$('#sf').onsubmit = e => { e.preventDefault(); search($('#sq').value); };
+$('#pu').onclick = () => { $('#pick').close(); usePlace({ ...draft, dirs: ddirs, name: $('#dn').value }); };
+$('#gm').onclick = () => { const u = !draft ? 'https://www.google.com/maps' : `https://www.google.com/maps/search/?api=1&query=${f5(draft.lat)}%2C${f5(draft.lon)}`; native ? native.open(u) : window.open(u, '_blank', 'noopener'); };
+
+LIM = store.get('lim') || DEFAULT_LIM; VA = store.get('va') || 38; VS = vsOf(store.get('vs')); setRef(store.get('ref')); setUse(store.get('use')); raw = store.get('raw'); place = store.get('place');
+fresh = !place; place = place || HOME;
+if (raw && !samePlace(raw.loc || HOME, place)) raw = null;
+setPlace(place.lat, place.lon, raw && raw.tz); limForm(); showPlace(); showNote(); render(''); if (!takeShared()) load();

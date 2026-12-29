@@ -1,6 +1,6 @@
 // Freiwillige Unterstützung über PayPal und Feedback per Mail
 const TIP = 'Rau_Mari@web.de'; // PayPal-Adresse, leer: kein Button
-const VERSION = '2.1', MAIL = 'mariusxyz@googlemail.com'; // Feedback; VERSION wie in AndroidManifest.xml
+const VERSION = '2.2', MAIL = 'mariusxyz@googlemail.com'; // Feedback; VERSION wie in AndroidManifest.xml
 function tip(to) {
   if (!to) return;
   INFO.tip = () => ["Invitar a un café", `<p>¿Te gusta la app? Si quieres, invítame a un café por PayPal. Es voluntario, la app sigue siendo gratis y hace lo mismo con o sin café.</p><p>Dirección de PayPal:<br><b id="ta" style="user-select:all;-webkit-user-select:all;overflow-wrap:anywhere">${esc(to)}</b></p><p><button class="btn" id="tc">Copiar dirección</button></p>${li(["Copiar dirección", `${ext('https://www.paypal.com/myaccount/transfer/homepage', "Abre PayPal")} y elige «Enviar dinero»`, "Pega la dirección e introduce el importe"])}<p>PayPal se abre fuera de la app. No es posible un recibo de donación.</p>`];
