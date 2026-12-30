@@ -48,6 +48,20 @@ function saveWing(w) {
 function setWing() { const w = wingNow(); LIM = w.lim; VA = w.va; VS = w.vs; }
 let place = HOME, gen = 0, fresh = false, lost = false; // fresh: noch kein Ort gewählt; lost: der Browser speichert nichts
 const samePlace = (a, b) => Math.abs(a.lat - b.lat) < 5e-4 && Math.abs(a.lon - b.lon) < 5e-4;
+// MOSMIX der nächsten Station; null: keine in der Nähe
+async function mosGet(elev, t, get) {
+  try { const j = JSON.parse(await get(mosSources())), s = mosPick(j.sources, (await elev()) ?? 140, t); return s && { ...s, list: JSON.parse(await get(mosUrl(s.src, t))).weather }; }
+  catch (e) { if (/404/.test(e.message)) return null; throw e; }
+}
+const mosFit = m => m && { id: m.id, name: m.name, km: m.km, rows: mosRows(m.list, m.src) };
+let mosT = 0;
+const mosLater = n => { clearTimeout(mosT); mosT = setTimeout(() => mosMore(n), window.__retry ? window.__retry[0] : [15e3, 60e3, 180e3][n]); };
+async function mosMore(n) { // nur MOSMIX nachholen, ohne die übrigen Modelle neu zu laden
+  clearTimeout(mosT); const r = raw; if (!r || !r.mosErr || busy) return;
+  try { const m = mosFit(await mosGet(() => r.models.icon_seamless.elevation, window.__now || Date.now(), pull)); if (raw !== r) return; r.mos = m; r.mosErr = false; store.set('raw', r); render(''); }
+  catch { if (raw !== r) return; if (n < 2) mosLater(n + 1); const b = $('[data-mr]'); if (b) { b.disabled = false; b.textContent = "Zkusit znovu"; } }
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-mr]'); if (!b) return; b.disabled = true; b.textContent = "Načítá se …"; mosMore(0); });
 async function load() {
   if (fresh) { if (native && native.done) native.done(false); else if (!$('#pick').open) openPick(); return; }
   if (busy) return; busy = true; $('#rl').classList.add('busy');
@@ -58,9 +72,8 @@ async function load() {
     catch (e) { failed.push([m, e.message]); }
   });
   const point = (async () => { // MOSMIX ist Zugabe: höchstens 20 s darauf warten
-    const j = JSON.parse(await net(mosSources())); await jobs[ids.indexOf('icon_seamless')]; if (!models.icon_seamless) return;
-    const s = mosPick(j.sources, models.icon_seamless.elevation ?? 140, t0); if (s) mos = { ...s, list: JSON.parse(await net(mosUrl(s.src, t0))).weather };
-  })().catch(e => { mosErr = !/404/.test(e.message); }); // 404: keine Station in der Nähe
+    mos = await mosGet(async () => { await jobs[ids.indexOf('icon_seamless')]; return models.icon_seamless && models.icon_seamless.elevation; }, t0, pull);
+  })().catch(() => { mosErr = true; });
   // Messung und Warnungen nur bei offener App; undefined: nicht abgefragt
   let cur, curErr = false, warn, warnErr = false; const wait = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(Error("příliš pomalu")), ms))]), none = e => /404/.test(e.message);
   const extra = native && native.done ? [] : [
@@ -72,9 +85,9 @@ async function load() {
   if (models.icon_seamless) {
     again = 0; clearTimeout(timer);
     setPlace(loc.lat, loc.lon, tz);
-    if (mos) try { mos = { id: mos.id, name: mos.name, km: mos.km, rows: mosRows(mos.list, mos.src) }; } catch { mos = null; mosErr = true; }
+    if (mos) try { mos = mosFit(mos); } catch { mos = null; mosErr = true; }
     raw = { at: window.__now || Date.now(), mos, mosErr: mosErr && !mos, cur, curErr, warn, warnErr, loc, tz, models, failed: failed.map(f => f[0]) }; store.set('raw', raw); render('');
-    if (native && native.done) native.done(report());
+    if (native && native.done) native.done(report()); else if (raw.mosErr) mosLater(0);
   } else if (native && native.done) native.done(false); else render(trouble((failed.find(f => f[0] === 'icon_seamless') || [])[1] || "Chyba"));
 }
 
@@ -159,9 +172,19 @@ function alerts() { // Amtliche Warnungen, abgelaufene fallen weg
   if (!W.length) return '';
   return `<section class="dw s${W[0].s}"><div class="dh">${ico('note')}<b>${W.length > 1 ? "Úřední výstrahy" : "Úřední výstraha"} (DWD)</b>${ib('dwd', "Úřední výstrahy")}</div>${W.slice(0, 5).map(a => `<div><b>${amt(cap(a.e))}</b><span>${a.a > n ? "od " + dt(a.a) : "platí nyní"}${a.b ? `, do ${dt(a.b)} h` : a.a > n ? " h" : ''}</span><p>${amt(a.t)}</p></div>`).join('')}${W.length > 5 ? `<p>a ${W.length - 5} dalších</p>` : ''}</section>`;
 }
+// Link zu einer eigenen Wetterstation, je Platz gespeichert. '': keiner, null: unbrauchbar
+function webLink(t) {
+  t = String(t || '').trim(); if (!t) return ''; const m = /https?:\/\/\S+/i.exec(t); if (m) t = m[0]; else if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(t)) return null; else t = 'https://' + t;
+  try { const u = new URL(t); return !/\s/.test(t) && /^https?:$/.test(u.protocol) && !u.username && /^([^.]+\.)+[^.]{2,}$|^\d+(\.\d+){3}$/.test(u.hostname) && u.href.length <= 600 ? u.href : null; } catch { return null; }
+}
+const siteOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-ow]')) { const u = webLink(place.web); if (u) native ? native.open(u) : window.open(u, '_blank', 'noopener'); }
+  else if (e.target.closest('[data-aw]')) { openPick(); $('#wu').scrollIntoView({ block: 'center' }); $('#wu').focus({ preventScroll: true }); }
+});
 function measured(d) { // Gemessener Wind, nur beim heutigen Tag
   if (d.k !== 0) return '';
-  const n = window.__now || Date.now(), m = raw.cur, box = (t, x = '') => `<section class="ms">${head('gauge', "Právě naměřeno", t, 'jetzt')}${x}</section>`;
+  const n = window.__now || Date.now(), m = raw.cur, box = (t, x = '') => `<section class="ms">${head('gauge', "Právě naměřeno", t, 'jetzt')}${x}${place.web ? `<button class="btn g mb" data-ow><span>Moje meteostanice</span><small>${esc(siteOf(place.web))}</small></button>` : "<button class=\"lk\" data-aw>+ Moje meteostanice</button>"}</section>`;
   if (raw.curErr) return box("Měření se nepodařilo načíst");
   if (m === undefined) return '';
   if (!m) return box("Žádná vhodná stanice s měřením větru v okruhu 30 km");
@@ -208,7 +231,7 @@ document.addEventListener('click', e => { if (e.target.closest('[data-r]')) { ag
 document.addEventListener('click', e => { const a = e.target.closest('a[data-u8]'); if (a) { e.preventDefault(); web(a.href); } });
 $('#lg').textContent = LANG.toUpperCase(); $('#lg').onclick = () => info('lang');
 document.addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (!b) return; closeInfo(); if (b.dataset.lang !== LANG) { store.set('lang', b.dataset.lang); window.name = 'lang:' + b.dataset.lang; location.reload(); } });
-const NEU = '2.9'; // gehört zum Text INFO.neu: bei jeder neuen Version beides anpassen, der Test prüft es
+const NEU = '3.0'; // gehört zum Text INFO.neu: bei jeder neuen Version beides anpassen, der Test prüft es
 $('#vn').textContent = `Verze ${NEU}: co je nového?`; $('#vn').onclick = () => info('neu'); $('#si').onclick = () => info('si'); $('#ds').onclick = () => info('ds'); $('#lz').onclick = () => info('lz');
 const ext = (u, t) => `<a data-u8 href="${u}">${t}</a>`;
 const INFO = { // Texte hinter den Info-Knöpfen
@@ -217,17 +240,17 @@ const INFO = { // Texte hinter den Info-Knöpfen
     native ? "<b>Jaká oprávnění?</b> Internet, oznámení a poloha. Poloha jen když klepneš na „Použít aktuální polohu“. Žádný přístup ke kontaktům, fotkám, zprávám ani mikrofonu." : "<b>Jaká oprávnění?</b> Jen poloha, a to pouze když klepneš na „Použít aktuální polohu“ a povolíš ji. Nic se neinstaluje, aplikace běží v prohlížeči.",
     "<b>Kde je uložená?</b> Na GitHubu. Každý si ji tam může stáhnout, měnit ji může jen vývojář.",
     ...(native ? ["<b>Proč Android při instalaci varuje?</b> Protože aplikace není z Obchodu Play. Tak je to u každé takové aplikace. Stahuj ji jen z oficiální stránky. Android přijme jen aktualizace podepsané stejným klíčem.", "<b>Ověř si to:</b> instalační soubor můžeš nechat zkontrolovat mnoha antiviry na virustotal.com. Nebo použij verzi v prohlížeči, pak se nic neinstaluje."] : [])])],
-  ds: () => ["Soukromí", `<p>Aplikace nemá účet, reklamy ani sledování tvého chování. Vývojář od tebe nedostává žádná data, pokud mu sám nenapíšeš e-mail.</p>${li(["<b>V telefonu</b> zůstávají tvoje místa, nastavení a poslední data o počasí." + (native ? " Při odinstalaci se smažou." : " Když smažeš aplikaci z plochy nebo data webů v Safari, budou pryč."), "<b>Poloha:</b> jen když klepneš na „Použít aktuální polohu“, nikdy na pozadí. Místo můžeš zvolit i ručně.", "<b>Souřadnice</b> uložených míst se šifrovaně posílají do Open-Meteo a Bright Sky, aby dodaly počasí." + (native ? " S widgetem nebo oznámeními se to děje i na pozadí." : ''), "<b>Mapy a názvy míst</b> pocházejí z OpenStreetMap, i mapa doletu. Hledání míst je z Open-Meteo a OpenStreetMap.", "<b>Tlačítka na jiné stránky</b> (Windy, mosmix.de, Google Maps) se otevírají mimo aplikaci." + (native ? " Když sdílíš krátký odkaz z Google Maps, aplikace ho načte u Googlu." : ''), ...(native ? ["<b>Nové verze:</b> při otevření se aplikace zeptá GitHubu, zda je aktualizace. Žádná místa se přitom neposílají."] : []), native ? "Všechny tyto služby z technických důvodů vidí tvoji <b>IP adresu</b>." : "Všechny tyto služby a poskytovatel této stránky z technických důvodů vidí tvoji <b>IP adresu</b>."])}<!--ANBIETER-->`],
+  ds: () => ["Soukromí", `<p>Aplikace nemá účet, reklamy ani sledování tvého chování. Vývojář od tebe nedostává žádná data, pokud mu sám nenapíšeš e-mail.</p>${li(["<b>V telefonu</b> zůstávají tvoje místa, nastavení a poslední data o počasí." + (native ? " Při odinstalaci se smažou." : " Když smažeš aplikaci z plochy nebo data webů v Safari, budou pryč."), "<b>Poloha:</b> jen když klepneš na „Použít aktuální polohu“, nikdy na pozadí. Místo můžeš zvolit i ručně.", "<b>Souřadnice</b> uložených míst se šifrovaně posílají do Open-Meteo a Bright Sky, aby dodaly počasí." + (native ? " S widgetem nebo oznámeními se to děje i na pozadí." : ''), "<b>Mapy a názvy míst</b> pocházejí z OpenStreetMap, i mapa doletu. Hledání míst je z Open-Meteo a OpenStreetMap.", "<b>Tlačítka na jiné stránky</b> (Windy, mosmix.de, Google Maps, tvoje meteostanice) se otevírají mimo aplikaci." + (native ? " Když sdílíš krátký odkaz z Google Maps, aplikace ho načte u Googlu." : ''), ...(native ? ["<b>Nové verze:</b> při otevření se aplikace zeptá GitHubu, zda je aktualizace. Žádná místa se přitom neposílají."] : []), native ? "Všechny tyto služby z technických důvodů vidí tvoji <b>IP adresu</b>." : "Všechny tyto služby a poskytovatel této stránky z technických důvodů vidí tvoji <b>IP adresu</b>."])}<!--ANBIETER-->`],
   lz: () => ["Zdroje a licence", `${li([`<b>Počasí:</b> ${ext('https://open-meteo.com/', 'Open-Meteo.com')}, ${ext(BY, 'CC BY 4.0')}, s daty DWD, ECMWF, Météo-France, NOAA a UK Met Office`, `<b>MOSMIX, měření a úřední výstrahy:</b> ${ext('https://www.dwd.de/', "Německá meteorologická služba (DWD)")}, ${ext(BY, 'CC BY 4.0')}, přes ${ext('https://brightsky.dev/', 'Bright Sky')}. Hodnoty jsou pro aplikaci přepočtené a zaokrouhlené.`, `<b>Mapa a názvy míst:</b> ${ext('https://www.openstreetmap.org/copyright', "© přispěvatelé OpenStreetMap")}, ODbL`, `<b>Zobrazení mapy:</b> ${ext('https://leafletjs.com/', 'Leaflet')}, licence BSD-2, © Volodymyr Agafonkin, CloudMade`])}<p>Hodnocení (Ano, Možná, Ne) počítá sama aplikace. Nepochází od meteorologických služeb.</p>`],
   lang: () => ["Jazyk", `<div class="lgs">${Object.keys(LANGS).map(l => `<button class="btn${l === LANG ? '' : ' g'}" lang="${l}" data-lang="${l}" aria-pressed="${l === LANG}">${LANGS[l]}</button>`).join('')}</div>`],
   orte: () => ["Moje místa", `<p>Všechna uložená místa s dneškem a zítřkem pod sebou. Hned vidíš, kde můžeš létat.</p><p>Pod tím je letové okno. Klepnutím přejdeš na místo. Nová místa přidáš přes <b>Změnit místo</b>, nejvýše 6.</p><p>Hodnotí se jen počasí na samotných místech, ne na trase mezi nimi.</p>`],
   hoehe: () => ["MSL a AGL", `${li(["<b>MSL:</b> výška nad hladinou moře (m n. m.). Takto jsou výšky na leteckých mapách.", "<b>AGL:</b> výška nad zemí, zde vždy od tvého místa. Samotné místo je tedy na 0 m AGL."])}<p>Výpočet: výška tvého místa plus letová výška nad zemí dává výšku nad mořem.</p><p>Výška místa pochází z modelu terénu s mřížkou asi 90 m. Ve strmém terénu se může výrazně lišit. Letíš-li nad nižším nebo vyšším terénem, mění se tvoje vzdálenost od země.</p><p>Hodnoty jsou zaokrouhlené a nejsou určené pro hranice vzdušného prostoru. K tomu slouží výškoměr a aktuální mapa.</p>`],
   app: () => ["Jak číst aplikaci", `<p><b>Pro piloty motorového paraglidingu</b> v celé Evropě, nejpřesněji v Německu a sousedních zemích.</p><p><b>Počasí si vždy ověř sám.</b> Aplikace je jen pomůcka, všechny údaje jsou bez záruky.</p><p>Nahoře vidíš, zda můžeš ve zvolený den letět:</p>${li(["<b>Ano:</b> alespoň 2 hodiny v kuse je vše v zeleném (na konci dne stačí 1 hodina).", "<b>Možná:</b> okno existuje, ale některé hodnoty jsou hraniční.", "<b>Ne:</b> žádné dostatečné okno.", "<b>Už ne:</b> na dnešek je pozdě."])}<p>Karty níže ukazují to nejdůležitější v jednom řádku. Klepnutím se rozbalí a zůstanou tak, dokud je nezavřeš.</p><p>V <b>Změnit místo</b> vidíš všechna svoje místa s dneškem a zítřkem. Klepnutím místo přepneš, pomocí <b>Smazat místa</b> uklidíš. Tam také zadáš, při jakých <b>směrech větru</b> můžeš startovat. Když vítr nesedí, aplikace varuje. Ano, Možná nebo Ne to nemění.</p><p>Nahoře zvolíš den. Od 3 dnů dopředu je to jen tendence.</p><p><b>Modely větru</b> počítá, kolik modelů počasí samo o sobě říká Ano, Možná nebo Ne. Čím víc se shodují, tím spolehlivější.</p><p><b>Start proti JZ</b> znamená: vítr fouká z jihozápadu a tímto směrem startuješ.</p><p>Všechny <b>časy</b> jsou místní čas zvoleného místa, ne UTC. V NOTAM a úředním leteckém počasí je UTC: ve střední Evropě přičti v zimě 1 hodinu, v létě 2.</p><p><b>Místo</b> změníš tlačítkem hned pod názvem.</p><p>Šipkou vpravo nahoře načteš nová data. „Stav“ ukazuje, z kdy jsou.</p>`],
-  jetzt: () => ["Právě naměřeno", `<p>Skutečné měření nejbližší stanice německé meteorologické služby, která měří vítr. Není to předpověď.</p>${li(["<b>Vítr:</b> průměr posledních 10 minut ve výšce 10 m.", "<b>Nárazy:</b> nejsilnější náraz za poslední hodinu.", "<b>Porovnání:</b> v závorce je, co ICON předpovídá na teď. Pokud se měření výrazně liší, předpověď právě nesedí."])}<p>Stanice nestojí na tvém místě. Čím dál a čím kopcovitější terén, tím méně hodnota platí. Na místě se vždy sám podívej na větrný rukáv.</p><p>Stanice jsou téměř jen v Německu a blízko hranic. Hodnoty bývají 15 až 45 minut staré.</p>`],
+  jetzt: () => ["Právě naměřeno", `<p>Skutečné měření nejbližší stanice německé meteorologické služby, která měří vítr. Není to předpověď.</p>${li(["<b>Vítr:</b> průměr posledních 10 minut ve výšce 10 m.", "<b>Nárazy:</b> nejsilnější náraz za poslední hodinu.", "<b>Porovnání:</b> v závorce je, co ICON předpovídá na teď. Pokud se měření výrazně liší, předpověď právě nesedí."])}<p>Stanice nestojí na tvém místě. Čím dál a čím kopcovitější terén, tím méně hodnota platí. Na místě se vždy sám podívej na větrný rukáv.</p><p>Stanice jsou téměř jen v Německu a blízko hranic. Hodnoty bývají 15 až 45 minut staré.</p><p><b>Moje meteostanice:</b> klepni na „+ Moje meteostanice“ a vlož odkaz na stanici. Tlačítko ji otevře v prohlížeči. Její hodnoty se nepočítají do Ano nebo Ne.</p>`],
   dwd: () => ["Úřední výstrahy", `<p>Tyto výstrahy vydává německá meteorologická služba pro tvoji obec, aplikace ukazuje její anglický text beze změny.</p>${li([col('f1', "Žlutá:") + " výstraha před počasím", col('fo2', "Oranžová:") + " výrazné počasí", col('f2', "Červená:") + " nebezpečné počasí"])}<p>Ano nebo Ne nemění, protože často platí jen pro část obce nebo větší výšky. Proto si přečti text. Výstrahy jsou jen pro Německo. Ve widgetu a v oznámeních se nezobrazují.</p>`],
   tl: () => ["Průběh dne", `<p>Každé pole je jedna hodina. Číslo je čas, kdy začíná: <b>15</b> znamená 15 až 16 h.</p>${li([col('best', "Nejlépe:") + " nejklidnější hodiny", col('mid', "Dobré:") + " vše zelené, ale blíž tvým limitům", col('marg', "Hraniční:") + " alespoň jedna hodnota je žlutá", col('no', "Neletové:") + " alespoň jedna hodnota je červená", col('short', "Okno příliš krátké:") + " hodina sedí, ale je jich málo v kuse"])}<p>Pro dnešek vidíš jen zbývající hodiny. Zobrazuje se čas asi od 30 minut před východem do 30 minut po západu slunce.</p>`],
   kpi: () => ["Zem, nárazy, vítr ve výšce", `<p>Nejvyšší hodnoty v letovém okně. Pokud žádné není, platí všechny zobrazené hodiny.</p>${li([`<b>Zem:</b> průměrný vítr ve výšce 10 m. Dobré do ${wl(LIM.ground[0])}, hranice do ${wl(LIM.ground[1])} km/h.`, `<b>Nárazy:</b> krátké špičky větru u země. Dobré do ${wl(LIM.gust[0])}, hranice do ${wl(LIM.gust[1])} km/h.`, `<b>Vítr ve výšce:</b> nejsilnější vítr do tvojí letové výšky, nyní ${refT()} nad zemí. Dobré do ${wl(LIM.alt[0])}, hranice do ${wl(LIM.alt[1])} km/h.`])}<p><b>Letovou výšku</b> nastavíš v nastavení. Počítá se nad zemí, od tvého startoviště. Zvol největší výšku, do které chceš stoupat: výš obvykle fouká víc, výsledek je pak přísnější. Platí i pro widget a oznámení.</p><p>Limity můžeš změnit v nastavení.</p>`],
-  neu: () => [`Novinky ve verzi ${NEU}`, li(["<b>Doporučit přátelům:</b> v nastavení je nově tlačítko s hotovou zprávou a odkazem na aplikaci.", "<b>Od verze 2.8:</b> dolet s mapou, více motorů a „Kdo letí se mnou?“. Tlačítko je teď šedé, když se ten den létat nedá."])],
+  neu: () => [`Novinky ve verzi ${NEU}`, li(["<b>Moje meteostanice:</b> ulož pro každé místo odkaz na blízkou stanici. Otevře ji tlačítko v „Právě naměřeno“.", "<b>MOSMIX:</b> tlačítko grafu se teď zobrazí, jen když mosmix.de stanici zná.", "<b>Od verze 2.9:</b> doporučení aplikace přátelům, v nastavení."])],
   scher: () => ["Střih větru a CAPE", `<p><b>Střih větru:</b> pokud vítr do ${hgt(150)} zesílí alespoň o ${wl(15)} km/h, do ${hgt(300)} o ${wl(20)} km/h, nebo se výrazně stočí, aplikace varuje. Mezi tím může být turbulence a nahoře hůř postupuješ proti větru. Typické je to ráno a večer. Samotné upozornění nemá na Ano nebo Ne vliv.</p><p><b>CAPE:</b> energie pro bouřky a silnou termiku. Pod 200 klid, od 200 opatrně, nad 500 neletové.</p><p>Zobrazena je nejvyšší hodnota v letovém okně. Pokud žádné není, platí všechny zobrazené hodiny. Střih větru pochází z modelu ICON, který nezná místní vlivy u kopců a okrajů lesa.</p>`],
   hours: () => ["Hodinu po hodině", `<p>Každý sloupec je jedna hodina. Přejetím doleva zobrazíš další hodiny.</p>${li(["<b>Směr:</b> písmena říkají, odkud vítr fouká: S = sever, V = východ, J = jih, Z = západ. Šipka ukazuje, kam fouká. Červená znamená: neodpovídá směrům, které jsi pro místo zadal.", `<b>Nárazy:</b> barva zohledňuje i nárazovitost, tedy nárazy minus vítr. Dobré do ${wl(LIM.spread[0])}, hranice do ${wl(LIM.spread[1])} km/h.`, "<b>Vítr ve výšce:</b> střední hodnota zvolených modelů v tvojí letové výšce. Pokud fouká níž silněji, počítá se silnější hodnota.", "<b>Déšť:</b> pravděpodobnost. Od 30 % žlutá, od 60 % nebo při předpovězeném dešti červená.", "<b>Dohlednost:</b> pod 3 km žlutá, pod 1,5 km nebo v mlze červená. Pomlčka znamená: žádná data."])}`],
   why: () => ["Proč?", `<p>Zde vidíš, které hodnoty den komplikují a v kolik hodin.</p>${li([col('f2', "Příliš:") + " v těchto hodinách neletové", col('f1', "Hranice:") + " možné, ale opatrně"])}<p><b>Nárazovitost</b> je rozdíl mezi nárazy a průměrným větrem. Velký rozdíl znamená neklidný vzduch.</p>`],
@@ -367,15 +390,22 @@ ${row("Vysoká", "od 8 km", 'high')}${row("Střední", '3–8 km', 'mid')}${row(
 <tr><th scope="row"><b>Celkem</b></th>${R.map(r => `<td class="tn"><b>${r0(r.cloud)}</b></td>`).join('')}</tr>
 <tr><th scope="row"><b>Základna</b>cca, ${HU}</th>${R.map(r => `<td class="${r.probs.cloud ? 't1' : 'tn'}">${r.base == null || (r.low || 0) < 20 ? '–' : hn(Math.round(r.base / 50) * 50)}</td>`).join('')}</tr></table></div><p class="s">Pokrytí v procentech (ICON). Čím tmavší pole, tím víc oblačnosti. Místní čas.</p>`)}`;
 }
+// Stationen, die mosmix.de kennt (Stand 12/2026). Andere öffnen dort nur „Keine Station festgelegt“
+const MMZ = '06210 06235 06240 06242 06250 06260 06270 06275 06279 06280 06290 06310 06330 06344 06350 06370 06375 06380 06590 06601 06604 06605 06606 06609 06610 06612 06616 06619 06620 06621 06623 06624 06625 06626 06628 06629 06630 06631 06632 06633 06635 06636 06637 06638 06639 06641 06643 06645 06646 06647 06648 06650 06651 06655 06657 06659 06660 06664 06666 06669 06670 06672 06673 06674 06675 06676 06678 06679 06680 06681 06682 06683 06685 06687 06688 06689 06690 06693 06700 06702 06704 06705 06710 06711 06712 06717 06720 06722 06724 06727 06730 06734 06735 06744 06745 06748 06750 06751 06753 06756 06759 06760 06762 06770 06771 06775 06778 06780 06782 06783 06784 06786 06787 06788 06790 06791 06792 06793 06794 06795 06796 06798 06799 06990 10015 10018 10020 10022 10026 10028 10033 10034 10035 10037 10038 10042 10044 10046 10055 10063 10091 10093 10097 10113 10122 10125 10126 10129 10130 10131 10136 10139 10142 10143 10146 10147 10150 10152 10156 10161 10162 10168 10170 10172 10177 10180 10181 10184 10193 10200 10203 10210 10215 10218 10224 10234 10235 10238 10246 10249 10253 10261 10264 10267 10268 10270 10272 10273 10277 10280 10281 10282 10289 10291 10305 10306 10308 10309 10312 10314 10315 10317 10320 10321 10324 10325 10326 10334 10335 10338 10343 10348 10356 10359 10361 10365 10368 10376 10379 10381 10382 10384 10385 10389 10393 10396 10400 10401 10403 10404 10405 10406 10410 10416 10418 10424 10426 10427 10430 10432 10433 10435 10438 10439 10441 10442 10444 10449 10452 10453 10454 10457 10458 10460 10466 10469 10471 10474 10476 10480 10487 10488 10490 10492 10493 10495 10496 10499 10500 10501 10502 10505 10506 10510 10513 10514 10515 10516 10517 10519 10520 10521 10526 10532 10534 10535 10536 10537 10540 10542 10544 10546 10548 10552 10554 10555 10557 10558 10564 10565 10567 10569 10574 10575 10577 10578 10579 10582 10591 10609 10613 10615 10616 10617 10618 10619 10628 10633 10635 10637 10640 10641 10645 10646 10648 10655 10658 10671 10675 10677 10684 10685 10686 10688 10704 10706 10708 10714 10722 10724 10727 10729 10731 10733 10735 10736 10738 10739 10742 10743 10747 10755 10756 10761 10763 10765 10771 10776 10777 10782 10788 10791 10796 10803 10805 10815 10818 10827 10828 10836 10837 10838 10840 10850 10852 10853 10856 10857 10858 10860 10863 10865 10870 10872 10875 10893 10895 10908 10929 10935 10945 10946 10947 10948 10954 10962 10963 10980 10982 11001 11008 11010 11012 11015 11018 11019 11020 11021 11022 11028 11030 11032 11034 11035 11036 11040 11053 11055 11060 11070 11075 11078 11082 11101 11105 11109 11110 11112 11116 11120 11128 11130 11132 11134 11140 11141 11143 11144 11145 11146 11148 11149 11150 11154 11156 11157 11165 11170 11172 11174 11176 11182 11190 11192 11194 11201 11204 11210 11212 11213 11231 11240 11245 11270 11292 11295 11308 11312 11314 11322 11350 11354 11355 11357 11380', MMP = '0004 0006 0009 0012 0013 0016 0017 0018 0019 0020 0021 0022 0023 0025 0026 0027 0028 0029 0030 0031 0032 0033 0034 0035 0036 0037 0038 0039 0040 0041 0042 0043 0044 0045 0050 0051 0053 0054 0055 0056 0057 0058 0059 0060 0061 0062 0063 0065 0066 0067 0068 0069 0091 0092 0101 0102 0103 0104 0105 0106 0107 0108 0109 0110 0111 0112 0113 0114 0119 0120 0121 0122 0123 0124 0125 0126 0127 0128 0129 0130 0131 0132 0133 0134 0135 0136 0137 0138 0139 0140 0141 0142 0143 0144 0145 0146 0147 0148 0149 0150 0151 0152 0157 0158 0159 0160 0161 0174 0175 0176 0177 0178 0179 0180 0181 0182 0183 0184 0185 0186 0187 0188 0189 0190 0191 0192 0193 0194 0195 0196 0197 0198 0199 0200 0201 0202 0203 0204 0205 0206 0207 0208 0209 0210 0211 0212 0213 0214 0215 0216 0217 0218 0219 0220 0221 0222 0223 0224 0225 0226 0227 0228 0229 0230 0231 0232 0233 0234 0247 0248 0249 0250 0251 0252 0253 0254 0255 0256 0257 0258 0259 0260 0261 0262 0263 0264 0265 0266 0267 0268 0269 0273 0274 0275 0276 0277 0278 0279 0280 0281 0282 0283 0284 0285 0286 0288 0289 0290 0291 0292 0293 0295 0297 0298 0299 0300 0301 0302 0303 0304 0305 0306 0307 0308 0309 0310 0311 0312 0314 0326 0327 0328 0329 0330 0331 0332 0346 0347 0348 0349 0350 0351 0352 0353 0354 0355 0356 0357 0358 0359 0360 0361 0362 0363 0364 0365 0366 0385 0386 0387 0388 0389 0390 0391 0392 0393 0394 0395 0402 0403 0409 0410 0411 0412 0413 0414 0415 0416 0430 0431 0432 0433 0434 0435 0441 0442 0443 0444 0445 0446 0476 0477 0481 0482 0483 0484 0488 0489 0490 0491 0494 0495 0496 0497 0498 0499 0500 0501 0502 0503 0504 0505 0506 0507 0508 0509 0510 0511 0512 0513 0514 0515 0516 0532 0533 0534 0559 0560 0561 0576 0577 0578 0600 0601 0602 0603 0604 0605 0606 0607 0608 0609 0610 0616 0617 0618 0619 0620 0621 0622 0624 0625 0626 0627 0628 0629 0630 0631 0632 0633 0634 0635 0636 0637 0638 0639 0640';
+const mmHas = id => /^\d{5}$/.test(id) ? MMZ.includes(id) : /^P\d{4}$/.test(id) ? MMP.split(' ').includes(id.slice(1)) : /^[KN]\d{4}$/.test(id) && !/^N96(08|09|10)$/.test(id);
 function mosmix(d) { // Punktprognose neben ICON
-  const R = d.rows, m = raw.mos; if (!m || !R.some(r => r.mos)) return '';
+  const R = d.rows, m = raw.mos; if (!R.length) return '';
+  if (!m || !R.some(r => r.mos)) { // Karte bleibt sichtbar und sagt, warum Werte fehlen
+    const w = raw.mosErr ? ["Právě nenačteno", "Služba neodpověděla. Aplikace to zkusí sama znovu."] : m ? ["Žádné hodnoty pro tento den", "Nejbližší stanice pro tento den nic nedodává."] : ["Žádná stanice poblízku", "V okruhu 30 km není vhodná stanice v podobné výšce."];
+    return fold('mos', 'flag', "MOSMIX na místě", w[0], 'mos', `<p class="s">${w[1]}</p>${raw.mosErr ? "<button class=\"btn g mb\" data-mr>Zkusit znovu</button>" : ''}`);
+  }
   const lv = (v, k) => v == null ? 'tn' : v <= LIM[k][0] ? 't0' : v <= LIM[k][1] ? 't1' : 't2';
   const V = R.filter(r => r.mos && r.mos.gu != null), df = V.length ? V.reduce((a, r) => a + r.mos.gu - r.gui, 0) / V.length : 0;
   const say = !V.length ? "Nárazy neudává" : Math.abs(df) < 3 ? "Nárazy zhruba jako ICON" : `Nárazy o ${wv(Math.abs(df))} km/h ${df > 0 ? "silnější" : "slabší"} než ICON`;
   const row = (n, s, f) => `<tr><th scope="row"><b>${n}</b>${s}</th>${R.map(f).join('')}</tr>`, two = (n, k, l) => row(n, 'MOSMIX', r => `<td class="${lv(r.mos && r.mos[k], l)}">${wv(r.mos && r.mos[k])}</td>`) + `<tr class="vs"><th scope="row">ICON</th>${R.map(r => `<td>${wv(r[k + 'i'])}</td>`).join('')}</tr>`;
   return `${fold('mos', 'flag', "MOSMIX na místě", say, 'mos', `<p class="s ld">Nejbližší meteostanice, vzdálená ${m.km < 1 ? "méně než 1" : r0(m.km)} km</p><div class="sc"><table class="m sky2"><tr><th>Čas</th>${R.map(r => `<th>${hr(r.T)}</th>`).join('')}</tr>
 ${two("Zem", 'g', 'ground')}${V.length ? two("Nárazy", 'gu', 'gust') : ''}${row("Déšť", "procent", r => `<td class="tn">${r0(r.mos && r.mos.pp)}</td>`)}${row("Dohlednost", 'km', r => { const v = r.mos && r.mos.vis; return `<td class="${v == null ? 'tn' : v < 1500 ? 't2' : v < 3000 ? 't1' : 'tn'}">${v == null ? '–' : v >= 10000 ? '>10' : de(v / 1000)}</td>`; })}
-</table></div><button class="btn g mb" data-m="${esc(m.id)}">Graf na mosmix.de</button>`)}`;
+</table></div>${mmHas(m.id) ? `<button class="btn g mb" data-m="${esc(m.id)}">Graf na mosmix.de</button>` : ''}`)}`;
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (!b) return; const u = 'https://mosmix.de/online.html#/' + encodeURIComponent(b.dataset.m) + '/start'; native ? native.open(u) : window.open(u, '_blank', 'noopener'); });
 const THN = ["Klid", "Slabá", "Mírná", "Silná"];
@@ -630,7 +660,7 @@ function overview() { // alle Plätze in einer Abfrage je Modell
 function usePlace(p) {
   const first = fresh; fresh = false;
   const known = (store.get('places') || []).find(x => samePlace(x, p));
-  place = { lat: +f5(p.lat), lon: +f5(p.lon), dirs: p.dirs || (known && known.dirs) || [], name: (p.name || '').trim().slice(0, 40) || "Moje značka" };
+  place = { lat: +f5(p.lat), lon: +f5(p.lon), dirs: p.dirs || (known && known.dirs) || [], web: webLink(p.web ?? (known && known.web)) || '', name: (p.name || '').trim().slice(0, 40) || "Moje značka" };
   const all = [place, ...(store.get('places') || []).filter(x => !samePlace(x, place))].slice(0, 6);
   store.set('place', place); store.set('places', all); lost = !store.get('place'); setWing(); limForm(); showPlace();
   if (!first && raw && samePlace(raw.loc || HOME, place)) { render(''); return; }
@@ -640,12 +670,14 @@ function usePlace(p) {
 async function nameOf(p) { // Ortsname zur Markierung
   try { const j = JSON.parse(await net(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&accept-language=${LANG}&lat=${f5(p.lat)}&lon=${f5(p.lon)}`)), a = j.address || {}; return a.village || a.hamlet || a.town || a.suburb || a.city || a.municipality || j.name || ''; } catch { return ''; }
 }
+const webMsg = bad => { $('#wl').textContent = bad ? "Tohle není platný odkaz. Zkopíruj adresu stanice z prohlížeče." : "Znáš soukromou stanici poblízku? Odkaz pak otevřeš v „Právě naměřeno“."; $('#wl').className = bad ? 't2' : ''; };
+$('#wu').oninput = () => webMsg();
 let ddirs = []; // Windrichtungen in der Ortsauswahl
 function showDirs() { $('#dw').innerHTML = DIRS.map(x => `<button type="button" data-w8="${x}" aria-pressed="${ddirs.includes(x)}">${DIRT[DIRS.indexOf(x)]}</button>`).join(''); $('#dh').textContent = ddirs.length ? "Při jiném větru tě aplikace varuje." : "Nic nevybráno znamená: na směru nezáleží."; }
 $('#dw').onclick = e => { const b = e.target.closest('[data-w8]'); if (!b) return; const x = b.dataset.w8; ddirs = ddirs.includes(x) ? ddirs.filter(y => y !== x) : DIRS.filter(y => y === x || ddirs.includes(y)); showDirs(); $(`[data-w8="${x}"]`).focus({ preventScroll: true }); };
 function setDraft(p, name, move) {
   const k = (store.get('places') || []).find(x => samePlace(x, p)), near = draft && Math.hypot(draft.lat - p.lat, (draft.lon - p.lon) * .65) < .02; // Markierung nur zurechtgeschoben: Richtungen behalten
-  ddirs = p.dirs || (k && k.dirs) || (near ? ddirs : []); showDirs(); $('#pu').textContent = !fresh && samePlace(p, place) ? "Uložit" : "Použít toto místo";
+  ddirs = p.dirs || (k && k.dirs) || (near ? ddirs : []); $('#wu').value = p.web ?? (k ? k.web || '' : near ? $('#wu').value : ''); webMsg(); showDirs(); $('#pu').textContent = !fresh && samePlace(p, place) ? "Uložit" : "Použít toto místo";
   draft = { lat: p.lat, lon: p.lon }; $('#dn').value = name || ''; $('#dc').textContent = fmt(draft); $('#pu').setAttribute('aria-disabled', 'false');
   if (pin) { pin.setLatLng([p.lat, p.lon]); if (!map.hasLayer(pin)) pin.addTo(map); } if (map && move) map.setView([p.lat, p.lon], Math.max(map.getZoom(), 12));
   if (!name) { const d = draft; $('#dn').placeholder = "Hledání názvu …"; nameOf(p).then(n => { if (draft !== d) return; $('#dn').placeholder = "Moje značka"; if (!$('#dn').value) $('#dn').value = n; }); }
@@ -660,7 +692,7 @@ function openPick(msg) {
     map.on('click', e => { const w = e.latlng.wrap(); setDraft({ lat: w.lat, lon: w.lng }); }); pin.on('dragend', () => { const w = pin.getLatLng().wrap(); setDraft({ lat: w.lat, lon: w.lng }); });
   }
   if (map) { map.invalidateSize(); if (fresh) { map.setView([49.6, 11.5], 5); pin.remove(); } else map.setView([place.lat, place.lon], 12); }
-  draft = null; ddirs = []; showDirs();
+  draft = null; ddirs = []; $('#wu').value = ''; webMsg(); showDirs();
   if (fresh) { $('#pu').textContent = "Použít toto místo"; $('#dn').value = ''; $('#dn').placeholder = "Název místa"; $('#dc').textContent = "zatím žádné"; $('#pu').setAttribute('aria-disabled', 'true'); $('#pm').textContent = msg || ''; $('#ps').hidden = false; } else { $('#ps').hidden = true; setDraft(place, place.name); }
   edit = false; gone = null; overview(); places(); $('#pick').scrollTop = 0;
 }
@@ -706,7 +738,8 @@ $('#sf').onsubmit = e => { e.preventDefault(); search($('#sq').value); };
 // Nicht mit disabled gesperrt und zusätzlich per touchend: ältere iPhones verschlucken sonst den Klick, etwa wenn gerade die Tastatur zugeht
 function take() {
   if (!$('#pick').open) return; if (!draft) { $('#pm').textContent = "Nejdřív vyhledej místo nebo klepni do mapy."; $('#pick').scrollTop = 0; return; }
-  const p = { ...draft, dirs: ddirs, name: $('#dn').value }; $('#dn').blur(); $('#pick').close(); usePlace(p);
+  const web = webLink($('#wu').value); if (web === null) { webMsg(true); $('#wu').focus(); return; }
+  const p = { ...draft, dirs: ddirs, web, name: $('#dn').value }; $('#dn').blur(); $('#wu').blur(); $('#pick').close(); usePlace(p);
 }
 $('#pu').onclick = take;
 { let t0 = null; const at = e => { const t = e.changedTouches[0]; return [t.clientX, t.clientY]; };
