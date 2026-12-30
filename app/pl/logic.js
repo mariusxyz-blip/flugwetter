@@ -245,6 +245,9 @@ function spans(ts) {
   return out.map(([a, b]) => `${a}–${b + 1}`).join(', ') + " h";
 }
 const DIRS = ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'], DIRT = "N NE E SE S SW W NW".split(' '), dirK = d => DIRS[Math.round(d / 45) % 8], dirN = d => d == null ? '' : DIRT[Math.round(d / 45) % 8]; // DIRS wird gespeichert, DIRT angezeigt
+// Hin und zurück: V eigenes Tempo, W Wind, t Flugzeit in Stunden. r(x): Entfernung im Winkel x zum Wind; tail/head: Stunden bis zum Umkehren, wenn es zuerst mit oder gegen den Wind geht.
+// lo: schwächster Wind. Gegen den Wind zählt er, denn lässt der Wind nach, fehlt auf dem Heimweg der Rückenwind
+const reach = (V, W, t, lo = 0) => W >= V ? null : { r: x => t * (V * V - W * W) / (2 * Math.sqrt(V * V - (W * Math.sin(x)) ** 2)), tail: t * (V - W) / (2 * V), head: t * (V + Math.min(W, Math.max(0, lo))) / (2 * V) };
 const inWin = d => d.wins.length ? d.rows.filter(r => ['best', 'mid', 'marg'].includes(r.tier)) : [];
 // Stunden, in denen der Wind nicht zum Platz passt. dirs: erlaubte Richtungen, leer = egal; unter 4 km/h spielt die Richtung keine Rolle
 const wrongDir = (r, dirs) => !!(dirs && dirs.length) && r.dir != null && r.g >= 4 && !dirs.includes(dirK(r.dir));
@@ -281,4 +284,4 @@ function parseCoords(text) {
   if (d) { const f = (a, b, c, neg) => (+a + b / 60 + parseFloat((c || '0').replace(',', '.')) / 3600) * (neg ? -1 : 1); return { lat: f(d[1], d[2], d[3], /s/i.test(d[4])), lon: f(d[5], d[6], d[7], /w/i.test(d[8])) }; }
   return ok(new RegExp(`^\\s*\\(?${N}\\s*[,;\\s]\\s*${E}\\)?\\s*$`).exec(s)) || ok(/^\s*(-?\d{1,2},\d+)[;\s]+(-?\d{1,3},\d+)\s*$/.exec(s)?.map(x => x.replace(',', '.')));
 }
-if (typeof module !== 'undefined') module.exports = { setUnits, wv, wl, hgt, ul, curUrl, alertUrl, nowPick, alertPick, nowCheck, shear, misfit, dirN, setUse, USE0, setRef, REFS, REF0, mosPick, mosRows, mosUrl, mosSources, lift, thL, TH, brief, notice, NOTE, parseCoords, setPlace, evaluate, sun, toLocal, spans, hm, hr, profile, modelUrl, MODELS, DEFAULT_LIM, dayStart, PL, interp };
+if (typeof module !== 'undefined') module.exports = { reach, setUnits, wv, wl, hgt, ul, curUrl, alertUrl, nowPick, alertPick, nowCheck, shear, misfit, dirN, setUse, USE0, setRef, REFS, REF0, mosPick, mosRows, mosUrl, mosSources, lift, thL, TH, brief, notice, NOTE, parseCoords, setPlace, evaluate, sun, toLocal, spans, hm, hr, profile, modelUrl, MODELS, DEFAULT_LIM, dayStart, PL, interp };
