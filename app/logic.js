@@ -117,7 +117,8 @@ function lift(sens, lat, top, t) {
   return f <= 0 ? 0 : Math.cbrt(9.81 / (273 + (t ?? 15)) * f / 1200 * top);
 }
 const thL = w => TH.filter(x => w >= x).length;
-const at = (h, k, i) => (h[k] && h[k][i] != null) ? h[k][i] : null;
+const POS = {}, pos = k => POS[k] ??= /^(wind_|precip|cape|visib|cloud|weather_code)/.test(k); // Werte, die nie negativ sind
+const at = (h, k, i) => { const v = h[k] ? h[k][i] : null; return typeof v === 'number' && isFinite(v) && !(v < 0 && pos(k)) ? v : null; }; // Unbrauchbares gilt als fehlend, nie als 0
 function interp(pts, z) { // Windvektor linear zwischen zwei Höhen
   for (let k = 1; k < pts.length; k++) {
     const a = pts[k - 1], b = pts[k];
@@ -170,7 +171,7 @@ function evaluate(raw, now, LIM = DEFAULT_LIM) {
     if (ref == null) return null;
     const alt = !ic ? Math.max(ref, ...[150, 300, 500, 700, 1000, 1250].filter(z => z < REF).map(z => median(sel.map(([x, j]) => (windRef(x, j, elev, z) || {}).v)) ?? 0)) : Math.max(ref, ...[80, 120, 180].filter(z => z <= REF).map(z => at(h, `wind_speed_${z}m`, i) ?? 0),
       ...[300, 500, 700, 1000, 1250].filter(z => z < REF).map(z => (profile(h, i, elev, z) || { v: 0 }).v)); // stärkster Wind auf dem Weg nach oben
-    const pr = at(h, 'precipitation', i) || 0, pp = at(h, 'precipitation_probability', i) || 0, code = at(h, 'weather_code', i) || 0, cape = at(h, 'cape', i) || 0;
+    const pr0 = at(h, 'precipitation', i), pp0 = at(h, 'precipitation_probability', i), code0 = at(h, 'weather_code', i), cap = at(h, 'cape', i), pr = pr0 || 0, pp = pp0 || 0, code = code0 || 0, cape = cap || 0;
     const vis = VIS.map(m => { const j = raw.models[m] && idx[m].get(T); return j == null ? null : at(raw.models[m].hourly, 'visibility', j); }).find(x => x != null) ?? null, t2 = at(h, 'temperature_2m', i), td = at(h, 'dew_point_2m', i), low = at(h, 'cloud_cover_low', i);
     const base = t2 != null && td != null ? Math.max(0, 125 * (t2 - td)) : null;
     const gf = raw.models.gfs_seamless, gj = gf ? idx.gfs_seamless.get(T) : null, gv = k => gj == null ? null : at(gf.hourly, k, gj);
@@ -179,12 +180,18 @@ function evaluate(raw, now, LIM = DEFAULT_LIM) {
     for (const [k, v] of [['alt', alt], ['gust', gu], ['spread', gu - g], ['ground', g]]) if (lvl(v, k)) probs[k] = [lvl(v, k), v];
     if (pr > 0.1 || pp >= 30) probs.rain = [pr > 0.1 || pp >= 60 ? 2 : 1, pp];
     if (code >= 95 || cape > 200) probs.storm = [code >= 95 || cape > 500 ? 2 : 1, cape];
+    if (pr0 == null && !probs.rain) probs.norain = [1, null]; // fehlende Werte: höchstens Vielleicht
+    if ((code0 == null || cap == null) && !probs.storm) probs.nostorm = [1, null];
+    if (ic && !probs.gust) { // ICON ruhig, aber mindestens zwei und die Hälfte der anderen Modelle melden zu starke Böen
+      const o = USE.filter(m => m !== 'icon_seamless' && raw.models[m]).map(m => [raw.models[m].hourly, idx[m].get(T)]).filter(x => x[1] != null).map(([x, j]) => at(x, 'wind_gusts_10m', j)).filter(x => x != null), up = o.filter(x => lvl(x, 'gust') === 2);
+      if (up.length >= 2 && up.length * 2 >= o.length) probs.gdis = [1, Math.max(...up)];
+    }
     if (thL(th || 0) === 3) probs.therm = [1, th];
     // Zusatz gegenüber der Mail: Nebel/Sicht und tiefe Wolken
     const fog = code === 45 || code === 48;
     if (fog || (vis != null && vis < 3000)) probs.vis = [fog || vis < 1500 ? 2 : 1, vis];
     if (low != null && low >= 60 && base != null && base < 200) probs.cloud = [1, base];
-    return { T, i, g, gu, gi, gui, alt, pr, pp, code, cape, cap: at(h, 'cape', i), vis, t2, td, low, base, dir: at(h, 'wind_direction_10m', i), cloud: at(h, 'cloud_cover', i), mid: at(h, 'cloud_cover_mid', i), high: at(h, 'cloud_cover_high', i),
+    return { T, i, g, gu, gi, gui, alt, pr, pp: pp0, code, cape, cap, vis, t2, td, low, base, dir: at(h, 'wind_direction_10m', i), cloud: at(h, 'cloud_cover', i), mid: at(h, 'cloud_cover_mid', i), high: at(h, 'cloud_cover_high', i),
       qnh: at(h, 'pressure_msl', i), frz: at(h, 'freezing_level_height', i), th, top, src, mos, probs, sh: shear(h, i, elev, gi),
       L: Math.max(0, ...Object.values(probs).map(p => p[0])), lo: all.length ? Math.min(...all) : alt, hi: all.length ? Math.max(...all) : alt };
   }
@@ -201,7 +208,7 @@ function evaluate(raw, now, LIM = DEFAULT_LIM) {
     }
     return out;
   }
-  const score = r => Math.max(r.alt / LIM.alt[0], r.gu / LIM.gust[0], (r.gu - r.g) / LIM.spread[0], r.g / LIM.ground[0], r.pp / 30, (r.th || 0) / 1.4);
+  const score = r => Math.max(r.alt / LIM.alt[0], r.gu / LIM.gust[0], (r.gu - r.g) / LIM.spread[0], r.g / LIM.ground[0], (r.pp || 0) / 30, (r.th || 0) / 1.4);
 
   const days = [];
   for (let k = 0; k < 6; k++) {

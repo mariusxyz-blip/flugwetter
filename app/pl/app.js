@@ -91,13 +91,13 @@ async function load() {
   } else if (native && native.done) native.done(false); else render(trouble((failed.find(f => f[0] === 'icon_seamless') || [])[1] || "Błąd"));
 }
 
-const NAMES = { alt: "Wiatr wys.", gust: "Porywy", spread: "Porywistość (porywy minus wiatr)", ground: "Wiatr przy ziemi", rain: "Deszcz", storm: "Burze/silna termika", therm: "Silna termika", vis: "Mgła/zła widoczność", cloud: "Chmury być może bardzo nisko" };
+const NAMES = { alt: "Wiatr wys.", gust: "Porywy", spread: "Porywistość (porywy minus wiatr)", ground: "Wiatr przy ziemi", rain: "Deszcz", storm: "Burze/silna termika", therm: "Silna termika", vis: "Mgła/zła widoczność", cloud: "Chmury być może bardzo nisko", norain: "Deszcz nieznany, brak danych", nostorm: "Burze nieznane, brak danych", gdis: "Modele niezgodne co do porywów" };
 function reasons(d) {
   const out = [];
   for (const k in NAMES) {
     const hit = d.rows.filter(r => r.probs[k]); if (!hit.length) continue;
     const L = Math.max(...hit.map(r => r.probs[k][0])), vs = hit.map(r => r.probs[k][1]).filter(v => v != null), mx = Math.max(...vs), mn = Math.min(...vs);
-    const val = k === 'storm' ? '' : k === 'therm' ? ` do ${de(mx)} m/s` : k === 'rain' ? ` do ${r0(mx)} %` : k === 'vis' ? (vs.length ? ` od ${de(mn / 1000)} km` : '') : k === 'cloud' ? ` (podstawa ok. ${hgt(Math.round(mn / 50) * 50)})` : ` do ${wv(mx)} km/h${k === 'alt' && WU === 'kmh' ? ` (${Math.round(mx / 1.852)}&nbsp;kn)` : ''}`;
+    const val = /^(storm|norain|nostorm)$/.test(k) ? '' : k === 'gdis' ? `, inne do ${wv(mx)} km/h` : k === 'therm' ? ` do ${de(mx)} m/s` : k === 'rain' ? ` do ${r0(mx)} %` : k === 'vis' ? (vs.length ? ` od ${de(mn / 1000)} km` : '') : k === 'cloud' ? ` (podstawa ok. ${hgt(Math.round(mn / 50) * 50)})` : ` do ${wv(mx)} km/h${k === 'alt' && WU === 'kmh' ? ` (${Math.round(mx / 1.852)}&nbsp;kn)` : ''}`;
     out.push({ L, k, t: NAMES[k] + val, h: spans(hit.map(r => r.T)) });
   }
   return out.sort((a, b) => b.L - a.L);
@@ -151,10 +151,14 @@ function hero(d, days, old) {
     const M = d.rows.filter(r => r.mos && ['best', 'mid', 'marg'].includes(r.tier)), mx = k => Math.max(...M.map(r => r.mos[k] ?? 0));
     if (!USE.includes('mos') && M.length && (mx('g') > LIM.ground[1] || mx('gu') > LIM.gust[1])) p.push(`<b>Uwaga: MOSMIX przewiduje więcej wiatru, przy ziemi do ${wv(mx('g'))}${mx('gu') ? `, porywy do ${wv(mx('gu'))}` : ''} km/h</b>`);
     const J = inWin(d).filter(r => r.sh), top = J.length && worst(J); if (top) p.push(`<b>Uwaga, uskok wiatru ${spans(J.map(r => r.T))}: przy ziemi ${wv(top.gi)} km/h, ${shearT(top.sh)}</b>`);
+    const F = inWin(d), miss = [['norain', "Deszcz"], ['nostorm', "Burza"]].filter(([k]) => F.some(r => r.probs[k])).map(x => x[1]); if (F.length && F.some(r => r.vis == null && !r.probs.vis)) miss.push("Widoczność");
+    if (miss.length) p.push(`<b>Brak danych: ${miss.join(', ')}. Sprawdź samodzielnie</b>`);
+    if (F.some(r => r.probs.gdis)) p.push(`<b>Uwaga: inne modele pokazują porywy do ${wv(Math.max(...F.map(r => (r.probs.gdis || [0, 0])[1])))} km/h</b>`);
     if (d.unsure) p.push("Modele niezgodne co do wiatru na wysokości, sprawdź ponownie tuż przed lotem");
   } else if (d.v === 'NEIN') w = re.length && re[0].L === 2 ? re[0].t : "Brak spokojnego okna od 2 godzin";
   else if (d.v === 'VORBEI') w = "Na dziś jest już za późno";
   else if (d.v === '?' && dark(d)) w = "Za mało światła dziennego na okno lotne";
+  else if (d.v === '?') w = "Serwis pogodowy podaje za mało danych na ten dzień";
   const core = d.models.filter(m => m.v !== '?' && USE.includes(m.m)), yes = core.filter(m => m.v === 'JA').length, no = core.filter(m => m.v === 'NEIN').length;
   if (d.v === 'JA' && no >= core.length / 2) p.push(`<b>Uwaga: ${no} z ${core.length} modeli mówi Nie dla wiatru</b>`);
   else if (d.v !== 'VORBEI' && core.length) { p.push("Modele wiatru: " + votes(d)); };
@@ -231,7 +235,7 @@ document.addEventListener('click', e => { if (e.target.closest('[data-r]')) { ag
 document.addEventListener('click', e => { const a = e.target.closest('a[data-u8]'); if (a) { e.preventDefault(); web(a.href); } });
 $('#lg').textContent = LANG.toUpperCase(); $('#lg').onclick = () => info('lang');
 document.addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (!b) return; closeInfo(); if (b.dataset.lang !== LANG) { store.set('lang', b.dataset.lang); window.name = 'lang:' + b.dataset.lang; location.reload(); } });
-const NEU = '3.0'; // gehört zum Text INFO.neu: bei jeder neuen Version beides anpassen, der Test prüft es
+const NEU = '3.1'; // gehört zum Text INFO.neu: bei jeder neuen Version beides anpassen, der Test prüft es
 $('#vn').textContent = `Wersja ${NEU}: co nowego?`; $('#vn').onclick = () => info('neu'); $('#si').onclick = () => info('si'); $('#ds').onclick = () => info('ds'); $('#lz').onclick = () => info('lz');
 const ext = (u, t) => `<a data-u8 href="${u}">${t}</a>`;
 const INFO = { // Texte hinter den Info-Knöpfen
@@ -250,7 +254,7 @@ const INFO = { // Texte hinter den Info-Knöpfen
   dwd: () => ["Oficjalne ostrzeżenia", `<p>Te ostrzeżenia wydaje niemiecka służba meteo dla twojej gminy, aplikacja pokazuje jej angielski tekst bez zmian.</p>${li([col('f1', "Żółty:") + " ostrzeżenie pogodowe", col('fo2', "Pomarańczowy:") + " istotne zjawiska", col('f2', "Czerwony:") + " gwałtowna pogoda"])}<p>Nie zmieniają Tak lub Nie, bo często dotyczą tylko części gminy lub większych wysokości. Dlatego przeczytaj tekst. Ostrzeżenia są tylko dla Niemiec. Nie pojawiają się w widżecie ani w powiadomieniach.</p>`],
   tl: () => ["Przebieg dnia", `<p>Każde pole to jedna godzina. Liczba to godzina rozpoczęcia: <b>15</b> oznacza od 15:00 do 16:00.</p>${li([col('best', "Najlepiej:") + " najspokojniejsze godziny", col('mid', "Dobrze:") + " wszystko zielone, ale bliżej twoich granic", col('marg', "Granicznie:") + " co najmniej jedna wartość jest żółta", col('no', "Nielotnie:") + " co najmniej jedna wartość jest czerwona", col('short', "Okno za krótkie:") + " godzina pasuje, ale za mało z rzędu"])}<p>Dla dzisiaj widzisz tylko pozostałe godziny. Pokazany jest czas od około 30 minut przed wschodem do 30 minut po zachodzie słońca.</p>`],
   kpi: () => ["Ziemia, porywy, wiatr na wysokości", `<p>Najwyższe wartości w oknie lotnym. Jeśli go nie ma, liczą się wszystkie pokazane godziny.</p>${li([`<b>Ziemia:</b> średni wiatr na wysokości 10 m. Dobrze do ${wl(LIM.ground[0])}, granica do ${wl(LIM.ground[1])} km/h.`, `<b>Porywy:</b> krótkie szczyty wiatru przy ziemi. Dobrze do ${wl(LIM.gust[0])}, granica do ${wl(LIM.gust[1])} km/h.`, `<b>Wiatr na wysokości:</b> najsilniejszy wiatr do twojej wysokości lotu, teraz ${refT()} nad ziemią. Dobrze do ${wl(LIM.alt[0])}, granica do ${wl(LIM.alt[1])} km/h.`])}<p><b>Wysokość lotu</b> ustawiasz w ustawieniach. Liczy się nad ziemią, od twojego startowiska. Wybierz największą wysokość, na jaką chcesz się wznieść: wyżej zwykle wieje mocniej, więc wynik będzie surowszy. Dotyczy też widżetu i powiadomień.</p><p>Granice możesz zmienić w ustawieniach.</p>`],
-  neu: () => [`Nowości w wersji ${NEU}`, li(["<b>Moja stacja pogodowa:</b> zapisz dla każdego miejsca link do pobliskiej stacji. Otwiera ją przycisk w „Zmierzone teraz”.", "<b>MOSMIX:</b> przycisk wykresu pojawia się tylko, gdy mosmix.de zna stację.", "<b>Od wersji 2.9:</b> polecanie aplikacji znajomym, w ustawieniach."])],
+  neu: () => [`Nowości w wersji ${NEU}`, li(["<b>Brak danych:</b> gdy brakuje wartości deszczu lub burz, aplikacja mówi najwyżej Może i podaje, czego brakuje.", "<b>Porywy:</b> gdy kilka innych modeli pokazuje zbyt silne porywy, wynik to także tylko Może.", "<b>Od wersji 3.0:</b> Moja stacja pogodowa. Zapisz dla każdego miejsca link do pobliskiej stacji."])],
   scher: () => ["Uskok wiatru i CAPE", `<p><b>Uskok wiatru:</b> jeśli wiatr do ${hgt(150)} wzrasta o co najmniej ${wl(15)} km/h, do ${hgt(300)} o ${wl(20)} km/h albo mocno skręca, aplikacja ostrzega. Pomiędzy może być turbulentnie, a w górze gorzej lecisz pod wiatr. Typowe rano i wieczorem. Samo ostrzeżenie nie wpływa na Tak lub Nie.</p><p><b>CAPE:</b> energia dla burz i silnej termiki. Poniżej 200 spokojnie, od 200 ostrożnie, powyżej 500 nielotnie.</p><p>Pokazana jest najwyższa wartość w oknie lotu. Jeśli go nie ma, liczą się wszystkie pokazane godziny. Uskok wiatru pochodzi z modelu ICON, który nie zna lokalnych efektów przy wzgórzach i skrajach lasu.</p>`],
   hours: () => ["Godzina po godzinie", `<p>Każda kolumna to jedna godzina. Przesuń w lewo, aby zobaczyć kolejne.</p>${li(["<b>Kierunek:</b> litery mówią, skąd wieje wiatr (N = północ, E = wschód, S = południe, W = zachód). Strzałka pokazuje, dokąd wieje. Czerwony oznacza: nie pasuje do kierunków podanych dla tego miejsca.", `<b>Porywy:</b> kolor uwzględnia też porywistość, czyli porywy minus wiatr. Dobrze do ${wl(LIM.spread[0])}, granica do ${wl(LIM.spread[1])} km/h.`, "<b>Wiatr na wysokości:</b> środkowa wartość wybranych modeli na twojej wysokości lotu. Jeśli niżej wieje mocniej, liczy się mocniejsza wartość.", "<b>Deszcz:</b> prawdopodobieństwo. Od 30 % żółty, od 60 % lub przy prognozowanym deszczu czerwony.", "<b>Widoczność:</b> poniżej 3 km żółta, poniżej 1,5 km lub przy mgle czerwona. Kreska oznacza: brak danych."])}`],
   why: () => ["Dlaczego?", `<p>Tu widać, które wartości utrudniają dzień i o jakich godzinach.</p>${li([col('f2', "Za dużo:") + " w tych godzinach nielotnie", col('f1', "Granica:") + " możliwe, ale ostrożnie"])}<p><b>Porywistość</b> to różnica między porywami a średnim wiatrem. Duża różnica oznacza niespokojne powietrze.</p>`],
@@ -276,10 +280,10 @@ function go(p) {
 }
 $('#nav').onclick = e => { const b = e.target.closest('[data-pg]'); if (b) go(b.dataset.pg); };
 window.closeInfo = () => { for (const k of ['#info', '#pick']) if ($(k).open) { $(k).close(); return true; } if (page === 'e') { go('w'); return true; } return false; }; // für die Zurück-Taste
-const RI = { therm: 'therm', alt: 'wind', gust: 'gust', spread: 'gust', ground: 'flag', rain: 'rain', storm: 'storm', vis: 'eye', cloud: 'cloud' };
+const RI = { therm: 'therm', alt: 'wind', gust: 'gust', spread: 'gust', ground: 'flag', rain: 'rain', storm: 'storm', vis: 'eye', cloud: 'cloud', norain: 'rain', nostorm: 'storm', gdis: 'gust' };
 function why(d) {
   const re = reasons(d);
-  return `<section>${head(d.v === 'JA' ? 'check' : 'note', d.v === 'JA' ? "Na co uważać?" : "Dlaczego?", '', 'why')}<ul class="why">${re.map(x => `<li><span class="b t${x.L}">${ico(RI[x.k])}</span><div>${x.t}<small>${x.h}</small></div><em class="t${x.L}">${x.L === 2 ? "Za dużo" : "Granica"}</em></li>`).join('')
+  return `<section>${head(d.v === 'JA' ? 'check' : 'note', d.v === 'JA' ? "Na co uważać?" : "Dlaczego?", '', 'why')}<ul class="why">${re.map(x => `<li><span class="b t${x.L}">${ico(RI[x.k])}</span><div>${x.t}<small>${x.h}</small></div><em class="t${x.L}">${x.L === 2 ? "Za dużo" : /^(norain|nostorm|gdis)$/.test(x.k) ? "Ostrożnie" : "Granica"}</em></li>`).join('')
     || `<li><span class="b t0">${ico('check')}</span><div>${d.rows.some(r => r.vis == null) ? "Wiatr i deszcz na zielono (widoczność: brak danych)" : "Wiatr, deszcz i widoczność na zielono"}</div><em class="t0">Dobrze</em></li>`}</ul></section>`;
 }
 const LV = [1500, 1000, 750, 500, 300, 150, 80, 10], altL = (v, z) => { const l = z === 10 ? LIM.ground : LIM.alt; return v <= l[0] ? 0 : v <= l[1] ? 1 : 2; }; // 10 m = Bodenwind

@@ -91,13 +91,13 @@ async function load() {
   } else if (native && native.done) native.done(false); else render(trouble((failed.find(f => f[0] === 'icon_seamless') || [])[1] || "Error"));
 }
 
-const NAMES = { alt: "Wind aloft", gust: "Gusts", spread: "Gust spread (gusts minus wind)", ground: "Ground wind", rain: "Rain", storm: "Thunderstorms/strong thermals", therm: "Strong thermals", vis: "Fog/poor visibility", cloud: "Clouds possibly very low" };
+const NAMES = { alt: "Wind aloft", gust: "Gusts", spread: "Gust spread (gusts minus wind)", ground: "Ground wind", rain: "Rain", storm: "Thunderstorms/strong thermals", therm: "Strong thermals", vis: "Fog/poor visibility", cloud: "Clouds possibly very low", norain: "Rain unknown, data missing", nostorm: "Thunderstorms unknown, data missing", gdis: "Models disagree on gusts" };
 function reasons(d) {
   const out = [];
   for (const k in NAMES) {
     const hit = d.rows.filter(r => r.probs[k]); if (!hit.length) continue;
     const L = Math.max(...hit.map(r => r.probs[k][0])), vs = hit.map(r => r.probs[k][1]).filter(v => v != null), mx = Math.max(...vs), mn = Math.min(...vs);
-    const val = k === 'storm' ? '' : k === 'therm' ? ` up to ${de(mx)} m/s` : k === 'rain' ? ` up to ${r0(mx)}%` : k === 'vis' ? (vs.length ? ` from ${de(mn / 1000)} km` : '') : k === 'cloud' ? ` (base roughly ${hgt(Math.round(mn / 50) * 50)})` : ` up to ${wv(mx)} km/h${k === 'alt' && WU === 'kmh' ? ` (${Math.round(mx / 1.852)}&nbsp;kn)` : ''}`;
+    const val = /^(storm|norain|nostorm)$/.test(k) ? '' : k === 'gdis' ? `, others up to ${wv(mx)} km/h` : k === 'therm' ? ` up to ${de(mx)} m/s` : k === 'rain' ? ` up to ${r0(mx)}%` : k === 'vis' ? (vs.length ? ` from ${de(mn / 1000)} km` : '') : k === 'cloud' ? ` (base roughly ${hgt(Math.round(mn / 50) * 50)})` : ` up to ${wv(mx)} km/h${k === 'alt' && WU === 'kmh' ? ` (${Math.round(mx / 1.852)}&nbsp;kn)` : ''}`;
     out.push({ L, k, t: NAMES[k] + val, h: spans(hit.map(r => r.T)) });
   }
   return out.sort((a, b) => b.L - a.L);
@@ -151,10 +151,14 @@ function hero(d, days, old) {
     const M = d.rows.filter(r => r.mos && ['best', 'mid', 'marg'].includes(r.tier)), mx = k => Math.max(...M.map(r => r.mos[k] ?? 0));
     if (!USE.includes('mos') && M.length && (mx('g') > LIM.ground[1] || mx('gu') > LIM.gust[1])) p.push(`<b>Caution: MOSMIX expects more wind, ground up to ${wv(mx('g'))}${mx('gu') ? `, gusts up to ${wv(mx('gu'))}` : ''} km/h</b>`);
     const J = inWin(d).filter(r => r.sh), top = J.length && worst(J); if (top) p.push(`<b>Caution, wind shear ${spans(J.map(r => r.T))}: ${wv(top.gi)} km/h at the ground, ${shearT(top.sh)}</b>`);
+    const F = inWin(d), miss = [['norain', "Rain"], ['nostorm', "Thunderstorm"]].filter(([k]) => F.some(r => r.probs[k])).map(x => x[1]); if (F.length && F.some(r => r.vis == null && !r.probs.vis)) miss.push("Visibility");
+    if (miss.length) p.push(`<b>Data missing: ${miss.join(', ')}. Please check yourself</b>`);
+    if (F.some(r => r.probs.gdis)) p.push(`<b>Caution: other models show gusts up to ${wv(Math.max(...F.map(r => (r.probs.gdis || [0, 0])[1])))} km/h</b>`);
     if (d.unsure) p.push("Models disagree on wind aloft, check again shortly before");
   } else if (d.v === 'NEIN') w = re.length && re[0].L === 2 ? re[0].t : "No calm window of 2 hours or more";
   else if (d.v === 'VORBEI') w = "Too late for today";
   else if (d.v === '?' && dark(d)) w = "Not enough daylight for a flying window";
+  else if (d.v === '?') w = "The weather service provides too few values for this day";
   const core = d.models.filter(m => m.v !== '?' && USE.includes(m.m)), yes = core.filter(m => m.v === 'JA').length, no = core.filter(m => m.v === 'NEIN').length;
   if (d.v === 'JA' && no >= core.length / 2) p.push(`<b>Caution: ${no} of ${core.length} models say No for wind</b>`);
   else if (d.v !== 'VORBEI' && core.length) { p.push("Wind models: " + votes(d)); };
@@ -231,7 +235,7 @@ document.addEventListener('click', e => { if (e.target.closest('[data-r]')) { ag
 document.addEventListener('click', e => { const a = e.target.closest('a[data-u8]'); if (a) { e.preventDefault(); web(a.href); } });
 $('#lg').textContent = LANG.toUpperCase(); $('#lg').onclick = () => info('lang');
 document.addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (!b) return; closeInfo(); if (b.dataset.lang !== LANG) { store.set('lang', b.dataset.lang); window.name = 'lang:' + b.dataset.lang; location.reload(); } });
-const NEU = '3.0'; // gehört zum Text INFO.neu: bei jeder neuen Version beides anpassen, der Test prüft es
+const NEU = '3.1'; // gehört zum Text INFO.neu: bei jeder neuen Version beides anpassen, der Test prüft es
 $('#vn').textContent = `Version ${NEU}: what's new?`; $('#vn').onclick = () => info('neu'); $('#si').onclick = () => info('si'); $('#ds').onclick = () => info('ds'); $('#lz').onclick = () => info('lz');
 const ext = (u, t) => `<a data-u8 href="${u}">${t}</a>`;
 const INFO = { // Texte hinter den Info-Knöpfen
@@ -250,7 +254,7 @@ const INFO = { // Texte hinter den Info-Knöpfen
   dwd: () => ["Official warnings", `<p>The German Weather Service issues these warnings for your municipality; the app shows its English text unchanged.</p>${li([col('f1', "Yellow:") + " weather warning", col('fo2', 'Orange:') + " significant weather", col('f2', "Red:") + " severe weather"])}<p>They do not change Yes or No, because they often apply only to parts of the municipality or higher altitudes. So read the text. Warnings exist only for Germany. They do not appear in the widget or notifications.</p>`],
   tl: () => ["Course of the day", `<p>Each field is one hour. The number is the time it starts: <b>15</b> means 15:00 to 16:00.</p>${li([col('best', "Best:") + " the calmest hours", col('mid', "Good:") + " all green, but closer to your limits", col('marg', "Borderline:") + " at least one value is yellow", col('no', "Not flyable:") + " at least one value is red", col('short', "Window too short:") + " the hour is fine, but too few in a row"])}<p>For today you only see the hours still left. Shown is the time from about 30 minutes before sunrise to 30 minutes after sunset.</p>`],
   kpi: () => ["Ground, gusts, wind aloft", `<p>The highest values in the flying window. If there is none, all hours shown count.</p>${li([`<b>Ground:</b> mean wind at 10 m height. Good up to ${wl(LIM.ground[0])}, limit up to ${wl(LIM.ground[1])} km/h.`, `<b>Gusts:</b> short wind peaks near the ground. Good up to ${wl(LIM.gust[0])}, limit up to ${wl(LIM.gust[1])} km/h.`, `<b>Wind aloft:</b> strongest wind up to your flying height, currently ${refT()} above ground. Good up to ${wl(LIM.alt[0])}, limit up to ${wl(LIM.alt[1])} km/h.`])}<p>You set the <b>flying height</b> in the settings. It counts above ground, from your take-off site. Pick the highest you want to climb: it is usually windier up there, so the result gets stricter. It also applies to the widget and notifications.</p><p>You can change the limits in the settings.</p>`],
-  neu: () => [`New in version ${NEU}`, li(["<b>My weather station:</b> save a link to a nearby station for each place. A button under “Measured just now” opens it.", "<b>MOSMIX:</b> the chart button now only appears if mosmix.de knows the station.", "<b>Since version 2.9:</b> recommend the app to friends, in the settings."])],
+  neu: () => [`New in version ${NEU}`, li(["<b>Missing data:</b> if rain or thunderstorm values are missing, the app says Maybe at best and tells you what is missing.", "<b>Gusts:</b> if several other models show gusts that are too strong, it is also only Maybe.", "<b>Since version 3.0:</b> My weather station. Save a link to a nearby station for each place."])],
   scher: () => ["Wind shear and CAPE", `<p><b>Wind shear:</b> if the wind increases by at least ${wl(15)} km/h up to ${hgt(150)}, by ${wl(20)} km/h up to ${hgt(300)}, or turns strongly, the app warns you. It can be turbulent in between, and up high you make less progress against the wind. This is typical in the morning and evening. The note itself does not affect Yes or No.</p><p><b>CAPE:</b> energy for thunderstorms and strong thermals. Below 200 calm, from 200 caution, above 500 not flyable.</p><p>The highest value in the flying window is shown. If there is none, all hours shown count. Wind shear comes from the ICON model, which does not know local effects at hills or forest edges.</p>`],
   hours: () => ["Hour by hour", `<p>Each column is one hour. Swipe left for more hours.</p>${li(["<b>Direction:</b> the letters say where the wind comes from. The arrow shows where it blows to. Red means: does not match the directions you set for this site.", `<b>Gusts:</b> the colour also includes the gust spread, i.e. gusts minus wind. Good up to ${wl(LIM.spread[0])}, limit up to ${wl(LIM.spread[1])} km/h.`, "<b>Wind aloft:</b> middle value of your chosen models at your flying height. If it is stronger below, the stronger value counts.", "<b>Rain:</b> probability. Yellow from 30%, red from 60% or if rain is forecast.", "<b>Visibility:</b> yellow below 3 km, red below 1.5 km or in fog. A dash means: no data."])}`],
   why: () => ["Why?", `<p>Here you see which values make the day difficult and at what times.</p>${li([col('f2', "Too much:") + " not flyable in these hours", col('f1', "Limit:") + " possible, but with caution"])}<p><b>Gust spread</b> is the difference between gusts and mean wind. A large difference means rough air.</p>`],
@@ -276,10 +280,10 @@ function go(p) {
 }
 $('#nav').onclick = e => { const b = e.target.closest('[data-pg]'); if (b) go(b.dataset.pg); };
 window.closeInfo = () => { for (const k of ['#info', '#pick']) if ($(k).open) { $(k).close(); return true; } if (page === 'e') { go('w'); return true; } return false; }; // für die Zurück-Taste
-const RI = { therm: 'therm', alt: 'wind', gust: 'gust', spread: 'gust', ground: 'flag', rain: 'rain', storm: 'storm', vis: 'eye', cloud: 'cloud' };
+const RI = { therm: 'therm', alt: 'wind', gust: 'gust', spread: 'gust', ground: 'flag', rain: 'rain', storm: 'storm', vis: 'eye', cloud: 'cloud', norain: 'rain', nostorm: 'storm', gdis: 'gust' };
 function why(d) {
   const re = reasons(d);
-  return `<section>${head(d.v === 'JA' ? 'check' : 'note', d.v === 'JA' ? "What to watch?" : "Why?", '', 'why')}<ul class="why">${re.map(x => `<li><span class="b t${x.L}">${ico(RI[x.k])}</span><div>${x.t}<small>${x.h}</small></div><em class="t${x.L}">${x.L === 2 ? "Too much" : "Limit"}</em></li>`).join('')
+  return `<section>${head(d.v === 'JA' ? 'check' : 'note', d.v === 'JA' ? "What to watch?" : "Why?", '', 'why')}<ul class="why">${re.map(x => `<li><span class="b t${x.L}">${ico(RI[x.k])}</span><div>${x.t}<small>${x.h}</small></div><em class="t${x.L}">${x.L === 2 ? "Too much" : /^(norain|nostorm|gdis)$/.test(x.k) ? "Caution" : "Limit"}</em></li>`).join('')
     || `<li><span class="b t0">${ico('check')}</span><div>${d.rows.some(r => r.vis == null) ? "Wind and rain in the green (visibility: no data)" : "Wind, rain and visibility in the green"}</div><em class="t0">Good</em></li>`}</ul></section>`;
 }
 const LV = [1500, 1000, 750, 500, 300, 150, 80, 10], altL = (v, z) => { const l = z === 10 ? LIM.ground : LIM.alt; return v <= l[0] ? 0 : v <= l[1] ? 1 : 2; }; // 10 m = Bodenwind

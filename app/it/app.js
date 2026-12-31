@@ -91,13 +91,13 @@ async function load() {
   } else if (native && native.done) native.done(false); else render(trouble((failed.find(f => f[0] === 'icon_seamless') || [])[1] || "Errore"));
 }
 
-const NAMES = { alt: "Vento in quota", gust: "Raffiche", spread: "Scarto raffiche (raffiche meno vento)", ground: "Vento al suolo", rain: "Pioggia", storm: "Temporali/termiche forti", therm: "Termiche forti", vis: "Nebbia/scarsa visibilità", cloud: "Nubi forse molto basse" };
+const NAMES = { alt: "Vento in quota", gust: "Raffiche", spread: "Scarto raffiche (raffiche meno vento)", ground: "Vento al suolo", rain: "Pioggia", storm: "Temporali/termiche forti", therm: "Termiche forti", vis: "Nebbia/scarsa visibilità", cloud: "Nubi forse molto basse", norain: "Pioggia sconosciuta, dati mancanti", nostorm: "Temporali sconosciuti, dati mancanti", gdis: "Modelli discordi sulle raffiche" };
 function reasons(d) {
   const out = [];
   for (const k in NAMES) {
     const hit = d.rows.filter(r => r.probs[k]); if (!hit.length) continue;
     const L = Math.max(...hit.map(r => r.probs[k][0])), vs = hit.map(r => r.probs[k][1]).filter(v => v != null), mx = Math.max(...vs), mn = Math.min(...vs);
-    const val = k === 'storm' ? '' : k === 'therm' ? ` fino a ${de(mx)} m/s` : k === 'rain' ? ` fino a ${r0(mx)} %` : k === 'vis' ? (vs.length ? ` da ${de(mn / 1000)} km` : '') : k === 'cloud' ? ` (base circa ${hgt(Math.round(mn / 50) * 50)})` : ` fino a ${wv(mx)} km/h${k === 'alt' && WU === 'kmh' ? ` (${Math.round(mx / 1.852)}&nbsp;kn)` : ''}`;
+    const val = /^(storm|norain|nostorm)$/.test(k) ? '' : k === 'gdis' ? `, altri fino a ${wv(mx)} km/h` : k === 'therm' ? ` fino a ${de(mx)} m/s` : k === 'rain' ? ` fino a ${r0(mx)} %` : k === 'vis' ? (vs.length ? ` da ${de(mn / 1000)} km` : '') : k === 'cloud' ? ` (base circa ${hgt(Math.round(mn / 50) * 50)})` : ` fino a ${wv(mx)} km/h${k === 'alt' && WU === 'kmh' ? ` (${Math.round(mx / 1.852)}&nbsp;kn)` : ''}`;
     out.push({ L, k, t: NAMES[k] + val, h: spans(hit.map(r => r.T)) });
   }
   return out.sort((a, b) => b.L - a.L);
@@ -151,10 +151,14 @@ function hero(d, days, old) {
     const M = d.rows.filter(r => r.mos && ['best', 'mid', 'marg'].includes(r.tier)), mx = k => Math.max(...M.map(r => r.mos[k] ?? 0));
     if (!USE.includes('mos') && M.length && (mx('g') > LIM.ground[1] || mx('gu') > LIM.gust[1])) p.push(`<b>Attenzione: MOSMIX prevede più vento, al suolo fino a ${wv(mx('g'))}${mx('gu') ? `, raffiche fino a ${wv(mx('gu'))}` : ''} km/h</b>`);
     const J = inWin(d).filter(r => r.sh), top = J.length && worst(J); if (top) p.push(`<b>Attenzione wind shear ${spans(J.map(r => r.T))}: al suolo ${wv(top.gi)} km/h, ${shearT(top.sh)}</b>`);
+    const F = inWin(d), miss = [['norain', "Pioggia"], ['nostorm', "Temporale"]].filter(([k]) => F.some(r => r.probs[k])).map(x => x[1]); if (F.length && F.some(r => r.vis == null && !r.probs.vis)) miss.push("Visibilità");
+    if (miss.length) p.push(`<b>Dati mancanti: ${miss.join(', ')}. Verifica di persona</b>`);
+    if (F.some(r => r.probs.gdis)) p.push(`<b>Attenzione: altri modelli indicano raffiche fino a ${wv(Math.max(...F.map(r => (r.probs.gdis || [0, 0])[1])))} km/h</b>`);
     if (d.unsure) p.push("Modelli in disaccordo sul vento in quota, ricontrolla poco prima");
   } else if (d.v === 'NEIN') w = re.length && re[0].L === 2 ? re[0].t : "Nessuna finestra calma di almeno 2 ore";
   else if (d.v === 'VORBEI') w = "Per oggi è troppo tardi";
   else if (d.v === '?' && dark(d)) w = "Troppa poca luce per una finestra di volo";
+  else if (d.v === '?') w = "Il servizio meteo fornisce troppo pochi valori per questo giorno";
   const core = d.models.filter(m => m.v !== '?' && USE.includes(m.m)), yes = core.filter(m => m.v === 'JA').length, no = core.filter(m => m.v === 'NEIN').length;
   if (d.v === 'JA' && no >= core.length / 2) p.push(`<b>Attenzione: ${no} modelli su ${core.length} dicono No per il vento</b>`);
   else if (d.v !== 'VORBEI' && core.length) { p.push("Modelli del vento: " + votes(d)); };
@@ -231,7 +235,7 @@ document.addEventListener('click', e => { if (e.target.closest('[data-r]')) { ag
 document.addEventListener('click', e => { const a = e.target.closest('a[data-u8]'); if (a) { e.preventDefault(); web(a.href); } });
 $('#lg').textContent = LANG.toUpperCase(); $('#lg').onclick = () => info('lang');
 document.addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (!b) return; closeInfo(); if (b.dataset.lang !== LANG) { store.set('lang', b.dataset.lang); window.name = 'lang:' + b.dataset.lang; location.reload(); } });
-const NEU = '3.0'; // gehört zum Text INFO.neu: bei jeder neuen Version beides anpassen, der Test prüft es
+const NEU = '3.1'; // gehört zum Text INFO.neu: bei jeder neuen Version beides anpassen, der Test prüft es
 $('#vn').textContent = `Versione ${NEU}: cosa c'è di nuovo?`; $('#vn').onclick = () => info('neu'); $('#si').onclick = () => info('si'); $('#ds').onclick = () => info('ds'); $('#lz').onclick = () => info('lz');
 const ext = (u, t) => `<a data-u8 href="${u}">${t}</a>`;
 const INFO = { // Texte hinter den Info-Knöpfen
@@ -250,7 +254,7 @@ const INFO = { // Texte hinter den Info-Knöpfen
   dwd: () => ["Allerte ufficiali", `<p>Queste allerte sono emesse dal servizio meteo tedesco per il tuo comune; l'app mostra il testo in inglese, senza modifiche.</p>${li([col('f1', "Giallo:") + " allerta meteo", col('fo2', "Arancione:") + " tempo rilevante", col('f2', "Rosso:") + " maltempo grave"])}<p>Non cambiano il Sì o No, perché spesso valgono solo per parti del comune o quote più alte. Leggi quindi il testo. Le allerte ci sono solo per la Germania. Non appaiono nel widget né nelle notifiche.</p>`],
   tl: () => ["Andamento del giorno", `<p>Ogni campo è un'ora. Il numero è l'ora in cui inizia: <b>15</b> significa dalle 15 alle 16.</p>${li([col('best', "Ore migliori:") + " le ore più calme", col('mid', "Bene:") + " tutto verde, ma più vicino ai tuoi limiti", col('marg', "Al limite:") + " almeno un valore è giallo", col('no', "Non volabile:") + " almeno un valore è rosso", col('short', "Finestra troppo breve:") + " l'ora va bene, ma sono troppo poche di fila"])}<p>Per oggi vedi solo le ore rimaste. È mostrato il periodo da circa 30 minuti prima dell'alba a 30 minuti dopo il tramonto.</p>`],
   kpi: () => ["Suolo, raffiche, vento in quota", `<p>I valori più alti nella finestra di volo. Se non c'è, valgono tutte le ore mostrate.</p>${li([`<b>Suolo:</b> vento medio a 10 m di altezza. Bene fino a ${wl(LIM.ground[0])}, limite fino a ${wl(LIM.ground[1])} km/h.`, `<b>Raffiche:</b> brevi picchi di vento al suolo. Bene fino a ${wl(LIM.gust[0])}, limite fino a ${wl(LIM.gust[1])} km/h.`, `<b>Vento in quota:</b> vento più forte fino alla tua altezza di volo, ora ${refT()} dal suolo. Bene fino a ${wl(LIM.alt[0])}, limite fino a ${wl(LIM.alt[1])} km/h.`])}<p>L'<b>altezza di volo</b> si imposta nelle impostazioni. Conta dal suolo, cioè dal tuo decollo. Scegli l'altezza massima a cui vuoi salire: in alto di solito c'è più vento e il risultato diventa più severo. Vale anche per widget e notifiche.</p><p>Puoi cambiare i limiti nelle impostazioni.</p>`],
-  neu: () => [`Novità della versione ${NEU}`, li(["<b>La mia stazione meteo:</b> salva per ogni luogo il link di una stazione vicina. Un pulsante in «Misurato ora» la apre.", "<b>MOSMIX:</b> il pulsante del grafico appare solo se mosmix.de conosce la stazione.", "<b>Dalla versione 2.9:</b> consigliare l'app agli amici, nelle impostazioni."])],
+  neu: () => [`Novità della versione ${NEU}`, li(["<b>Dati mancanti:</b> se mancano valori di pioggia o temporali, l'app dice al massimo Forse e indica cosa manca.", "<b>Raffiche:</b> se più altri modelli indicano raffiche troppo forti, anche qui è solo Forse.", "<b>Dalla versione 3.0:</b> La mia stazione meteo. Salva per ogni luogo il link di una stazione vicina."])],
   scher: () => ["Wind shear e CAPE", `<p><b>Wind shear:</b> se il vento aumenta di almeno ${wl(15)} km/h fino a ${hgt(150)}, di ${wl(20)} km/h fino a ${hgt(300)}, o gira molto, l'app avvisa. In mezzo può esserci turbolenza e in alto avanzi peggio controvento. È tipico al mattino e alla sera. L'avviso in sé non influisce su Sì o No.</p><p><b>CAPE:</b> energia per temporali e termiche forti. Sotto 200 tranquillo, da 200 cautela, oltre 500 non volabile.</p><p>È mostrato il valore più alto nella finestra di volo. Se non c'è, valgono tutte le ore mostrate. Il wind shear viene dal modello ICON, che non conosce gli effetti locali vicino a colline o margini del bosco.</p>`],
   hours: () => ["Ora per ora", `<p>Ogni colonna è un'ora. Scorri a sinistra per altre ore.</p>${li(["<b>Direzione:</b> le lettere dicono da dove viene il vento. La freccia mostra dove va. Rosso significa: non corrisponde alle direzioni indicate per il campo.", `<b>Raffiche:</b> il colore considera anche lo scarto, cioè raffiche meno vento. Bene fino a ${wl(LIM.spread[0])}, limite fino a ${wl(LIM.spread[1])} km/h.`, "<b>Vento in quota:</b> valore mediano dei modelli scelti alla tua altezza di volo. Se sotto è più forte, conta il valore più forte.", "<b>Pioggia:</b> probabilità. Giallo da 30 %, rosso da 60 % o se è prevista pioggia.", "<b>Visibilità:</b> sotto 3 km giallo, sotto 1,5 km o con nebbia rosso. Un trattino significa: nessun dato."])}`],
   why: () => ["Perché?", `<p>Qui vedi quali valori rendono difficile la giornata e a che ore.</p>${li([col('f2', "Troppo:") + " in queste ore non si vola", col('f1', "Limite:") + " possibile, ma con cautela"])}<p>Lo <b>scarto raffiche</b> è la differenza tra raffiche e vento medio. Una grande differenza significa aria mossa.</p>`],
@@ -276,10 +280,10 @@ function go(p) {
 }
 $('#nav').onclick = e => { const b = e.target.closest('[data-pg]'); if (b) go(b.dataset.pg); };
 window.closeInfo = () => { for (const k of ['#info', '#pick']) if ($(k).open) { $(k).close(); return true; } if (page === 'e') { go('w'); return true; } return false; }; // für die Zurück-Taste
-const RI = { therm: 'therm', alt: 'wind', gust: 'gust', spread: 'gust', ground: 'flag', rain: 'rain', storm: 'storm', vis: 'eye', cloud: 'cloud' };
+const RI = { therm: 'therm', alt: 'wind', gust: 'gust', spread: 'gust', ground: 'flag', rain: 'rain', storm: 'storm', vis: 'eye', cloud: 'cloud', norain: 'rain', nostorm: 'storm', gdis: 'gust' };
 function why(d) {
   const re = reasons(d);
-  return `<section>${head(d.v === 'JA' ? 'check' : 'note', d.v === 'JA' ? "A cosa fare attenzione?" : "Perché?", '', 'why')}<ul class="why">${re.map(x => `<li><span class="b t${x.L}">${ico(RI[x.k])}</span><div>${x.t}<small>${x.h}</small></div><em class="t${x.L}">${x.L === 2 ? "Troppo" : "Limite"}</em></li>`).join('')
+  return `<section>${head(d.v === 'JA' ? 'check' : 'note', d.v === 'JA' ? "A cosa fare attenzione?" : "Perché?", '', 'why')}<ul class="why">${re.map(x => `<li><span class="b t${x.L}">${ico(RI[x.k])}</span><div>${x.t}<small>${x.h}</small></div><em class="t${x.L}">${x.L === 2 ? "Troppo" : /^(norain|nostorm|gdis)$/.test(x.k) ? "Cautela" : "Limite"}</em></li>`).join('')
     || `<li><span class="b t0">${ico('check')}</span><div>${d.rows.some(r => r.vis == null) ? "Vento e pioggia nel verde (visibilità: nessun dato)" : "Vento, pioggia e visibilità nel verde"}</div><em class="t0">Bene</em></li>`}</ul></section>`;
 }
 const LV = [1500, 1000, 750, 500, 300, 150, 80, 10], altL = (v, z) => { const l = z === 10 ? LIM.ground : LIM.alt; return v <= l[0] ? 0 : v <= l[1] ? 1 : 2; }; // 10 m = Bodenwind
