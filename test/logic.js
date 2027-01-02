@@ -35,9 +35,10 @@ const V_ICON = ['wind_speed_80m', 'wind_speed_120m', 'wind_speed_180m', 'wind_di
   'precipitation', 'precipitation_probability', 'weather_code', 'cape', 'temperature_2m', 'dew_point_2m', 'cloud_cover', 'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high',
   'pressure_msl', 'freezing_level_height'];
 const V_TH = ['boundary_layer_height', 'sensible_heat_flux', 'latent_heat_flux']; // Thermik, liefert nur GFS vollständig
+const V_TZ = PL.map(l => `temperature_${l}hPa`); // Temperatur in der Höhe, ICON
 const VIS = ['ukmo_seamless', 'gfs_seamless']; // ICON liefert keine Sichtweite
 function modelUrl(m, days = 6) {
-  return `${base(days)}&models=${m}&hourly=${[...V_SURF, ...V_PL, ...(m === 'icon_seamless' ? V_ICON : []), ...(m === 'gfs_seamless' ? V_TH : []), ...(VIS.includes(m) ? ['visibility'] : [])].join(',')}`;
+  return `${base(days)}&models=${m}&hourly=${[...V_SURF, ...V_PL, ...(m === 'icon_seamless' ? [...V_ICON, ...V_TZ] : []), ...(m === 'gfs_seamless' ? V_TH : []), ...(VIS.includes(m) ? ['visibility'] : [])].join(',')}`;
 }
 
 // MOSMIX: Punktprognose des DWD, statistisch an Messungen der Station angepasst; als JSON über Bright Sky
@@ -144,6 +145,20 @@ function profile(h, i, elev, agl) { // ICON: bodennahe Stufen + Druckflächen, H
   const near = [10, 80, 120, 180].map(z => ({ z, v: at(h, `wind_speed_${z}m`, i), d: at(h, `wind_direction_${z}m`, i) })).filter(p => p.v != null);
   const top = near.length ? near[near.length - 1].z : 0;
   return interp([...near, ...plPoints(h, i).map(p => ({ ...p, z: p.z - elev })).filter(p => p.z > top + 20)], agl);
+}
+
+// Temperatur über Grund aus 2 m und den Druckflächen. Die 80- bis 180-m-Werte bleiben weg, sie stammen am Ende der Vorhersage aus einem anderen Modell
+function tempAt(h, i, elev, agl) {
+  const t0 = at(h, 'temperature_2m', i), P = PL.map(l => ({ z: at(h, `geopotential_height_${l}hPa`, i), t: at(h, `temperature_${l}hPa`, i) })).filter(p => p.z != null && p.t != null).map(p => ({ z: p.z - elev, t: p.t })).filter(p => p.z > 50).sort((a, b) => a.z - b.z);
+  if (t0 == null || !P.length) return null; if (agl <= 2) return t0;
+  for (let k = 0, a = { z: 2, t: t0 }; k < P.length; a = P[k++]) if (agl <= P[k].z) return a.t + (P[k].t - a.t) * (agl - a.z) / (P[k].z - a.z);
+  return null;
+}
+// Inversion: zusammenhängender Bereich, in dem es nach oben um mindestens 1 Grad wärmer wird. rows: [Höhe, Grad] von unten nach oben
+function inversion(rows) {
+  let best = null, a = null;
+  for (const [k, [z, t]] of rows.entries()) { if (t == null) { a = null; continue; } if (!a || !(t > rows[k - 1][1])) a = { z, t }; if (t - a.t >= 1 && (!best || t - a.t > best.dt)) best = { from: a.z, to: z, dt: t - a.t }; }
+  return best;
 }
 
 // raw: { models: {id: Open-Meteo-Antwort}, mos }
@@ -341,4 +356,4 @@ function parseCoords(text) {
   if (d) { const f = (a, b, c, neg) => (+a + b / 60 + parseFloat((c || '0').replace(',', '.')) / 3600) * (neg ? -1 : 1); return { lat: f(d[1], d[2], d[3], /s/i.test(d[4])), lon: f(d[5], d[6], d[7], /w/i.test(d[8])) }; }
   return ok(new RegExp(`^\\s*\\(?${N}\\s*[,;\\s]\\s*${E}\\)?\\s*$`).exec(s)) || ok(/^\s*(-?\d{1,2},\d+)[;\s]+(-?\d{1,3},\d+)\s*$/.exec(s)?.map(x => x.replace(',', '.')));
 }
-if (typeof module !== 'undefined') module.exports = { route, turnBack, leg, overG, distKm, course, mixW, EXTRA, reach, setUnits, wv, wl, hgt, ul, curUrl, alertUrl, nowPick, alertPick, nowCheck, shear, misfit, dirN, setUse, USE0, setRef, REFS, REF0, mosPick, mosRows, mosUrl, mosSources, lift, thL, TH, brief, notice, NOTE, parseCoords, setPlace, evaluate, sun, toLocal, spans, hm, hr, profile, modelUrl, MODELS, DEFAULT_LIM, dayStart, PL, interp };
+if (typeof module !== 'undefined') module.exports = { tempAt, inversion, route, turnBack, leg, overG, distKm, course, mixW, EXTRA, reach, setUnits, wv, wl, hgt, ul, curUrl, alertUrl, nowPick, alertPick, nowCheck, shear, misfit, dirN, setUse, USE0, setRef, REFS, REF0, mosPick, mosRows, mosUrl, mosSources, lift, thL, TH, brief, notice, NOTE, parseCoords, setPlace, evaluate, sun, toLocal, spans, hm, hr, profile, modelUrl, MODELS, DEFAULT_LIM, dayStart, PL, interp };
