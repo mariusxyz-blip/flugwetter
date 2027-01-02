@@ -35,9 +35,10 @@ const V_ICON = ['wind_speed_80m', 'wind_speed_120m', 'wind_speed_180m', 'wind_di
   'precipitation', 'precipitation_probability', 'weather_code', 'cape', 'temperature_2m', 'dew_point_2m', 'cloud_cover', 'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high',
   'pressure_msl', 'freezing_level_height'];
 const V_TH = ['boundary_layer_height', 'sensible_heat_flux', 'latent_heat_flux']; // Thermik, liefert nur GFS vollständig
+const V_TZ = PL.map(l => `temperature_${l}hPa`); // Temperatur in der Höhe, ICON
 const VIS = ['ukmo_seamless', 'gfs_seamless']; // ICON liefert keine Sichtweite
 function modelUrl(m, days = 6) {
-  return `${base(days)}&models=${m}&hourly=${[...V_SURF, ...V_PL, ...(m === 'icon_seamless' ? V_ICON : []), ...(m === 'gfs_seamless' ? V_TH : []), ...(VIS.includes(m) ? ['visibility'] : [])].join(',')}`;
+  return `${base(days)}&models=${m}&hourly=${[...V_SURF, ...V_PL, ...(m === 'icon_seamless' ? [...V_ICON, ...V_TZ] : []), ...(m === 'gfs_seamless' ? V_TH : []), ...(VIS.includes(m) ? ['visibility'] : [])].join(',')}`;
 }
 
 // MOSMIX: Punktprognose des DWD, statistisch an Messungen der Station angepasst; als JSON über Bright Sky
@@ -146,6 +147,20 @@ function profile(h, i, elev, agl) { // ICON: bodennahe Stufen + Druckflächen, H
   return interp([...near, ...plPoints(h, i).map(p => ({ ...p, z: p.z - elev })).filter(p => p.z > top + 20)], agl);
 }
 
+// Temperatur über Grund aus 2 m und den Druckflächen. Die 80- bis 180-m-Werte bleiben weg, sie stammen am Ende der Vorhersage aus einem anderen Modell
+function tempAt(h, i, elev, agl) {
+  const t0 = at(h, 'temperature_2m', i), P = PL.map(l => ({ z: at(h, `geopotential_height_${l}hPa`, i), t: at(h, `temperature_${l}hPa`, i) })).filter(p => p.z != null && p.t != null).map(p => ({ z: p.z - elev, t: p.t })).filter(p => p.z > 50).sort((a, b) => a.z - b.z);
+  if (t0 == null || !P.length) return null; if (agl <= 2) return t0;
+  for (let k = 0, a = { z: 2, t: t0 }; k < P.length; a = P[k++]) if (agl <= P[k].z) return a.t + (P[k].t - a.t) * (agl - a.z) / (P[k].z - a.z);
+  return null;
+}
+// Inversion: zusammenhängender Bereich, in dem es nach oben um mindestens 1 Grad wärmer wird. rows: [Höhe, Grad] von unten nach oben
+function inversion(rows) {
+  let best = null, a = null;
+  for (const [k, [z, t]] of rows.entries()) { if (t == null) { a = null; continue; } if (!a || !(t > rows[k - 1][1])) a = { z, t }; if (t - a.t >= 1 && (!best || t - a.t > best.dt)) best = { from: a.z, to: z, dt: t - a.t }; }
+  return best;
+}
+
 // raw: { models: {id: Open-Meteo-Antwort}, mos }
 function evaluate(raw, now, LIM = DEFAULT_LIM) {
   const lvl = (v, k) => v <= LIM[k][0] ? 0 : v <= LIM[k][1] ? 1 : 2;
@@ -241,6 +256,7 @@ function evaluate(raw, now, LIM = DEFAULT_LIM) {
     else v = 'NEIN';
     const fl = rows.filter(r => wins.some(([a, b]) => r.T + H > a && r.T < b)), green = fl.filter(r => !r.L).map(score), ms = green.length ? Math.min(...green) : 9;
     for (const r of rows) r.tier = r.L === 2 ? 'no' : !fl.includes(r) ? 'short' : r.L === 1 ? 'marg' : score(r) <= Math.max(0.7, ms + 0.1) ? 'best' : 'mid';
+    for (const r of rows) r.show = r.tier === 'short' && r.L === 1 && maybe.some(([a, b]) => r.T + H > a && r.T < b) ? 'marg' : r.tier; // nur Anzeige: grenzwertig neben dem grünen Fenster, kein zu kurzes Fenster
     days.push({ k, day, v, wins, rows, rise, sset, dawn, civil, end, models, elev, unsure: fl.some(r => r.hi - r.lo >= 8),
       sure: k <= 2 ? '' : k === 3 ? "une tendance" : "une tendance approximative" });
   }
@@ -255,6 +271,55 @@ const DIRS = ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'], DIRT = "N NE E SE S S
 // Hin und zurück: V eigenes Tempo, W Wind, t Flugzeit in Stunden. r(x): Entfernung im Winkel x zum Wind; tail/head: Stunden bis zum Umkehren, wenn es zuerst mit oder gegen den Wind geht.
 // lo: schwächster Wind. Gegen den Wind zählt er, denn lässt der Wind nach, fehlt auf dem Heimweg der Rückenwind
 const reach = (V, W, t, lo = 0) => W >= V ? null : { r: x => t * (V * V - W * W) / (2 * Math.sqrt(V * V - (W * Math.sin(x)) ** 2)), tail: t * (V - W) / (2 * V), head: t * (V + Math.min(W, Math.max(0, lo))) / (2 * V) };
+// ---- Flug zu einem Ziel und zurück
+const RAD = Math.PI / 180, ZH = [150, 200, 300, 400, 500, 600, 800, 1000, 1250, 1500], CLIMB = 5400, EXTRA = 1.1; // m je Stunde (1,5 m/s); 10 % Zuschlag für Kurven und Umwege
+const distKm = (a, b) => 12742 * Math.asin(Math.min(1, Math.sqrt(Math.sin((b.lat - a.lat) * RAD / 2) ** 2 + Math.cos(a.lat * RAD) * Math.cos(b.lat * RAD) * Math.sin((b.lon - a.lon) * RAD / 2) ** 2)));
+const course = (a, b) => (Math.atan2(Math.sin((b.lon - a.lon) * RAD) * Math.cos(b.lat * RAD), Math.cos(a.lat * RAD) * Math.sin(b.lat * RAD) - Math.sin(a.lat * RAD) * Math.cos(b.lat * RAD) * Math.cos((b.lon - a.lon) * RAD)) / RAD + 360) % 360;
+function mixW(a, b, f) { // Windvektor zwischen zwei Orten
+  if (!a || !b) return null; if (a.d == null || b.d == null) return { v: Math.max(a.v, b.v), d: null };
+  const x = (1 - f) * a.v * Math.sin(a.d * RAD) + f * b.v * Math.sin(b.d * RAD), y = (1 - f) * a.v * Math.cos(a.d * RAD) + f * b.v * Math.cos(b.d * RAD); return { v: Math.hypot(x, y), d: (Math.atan2(x, y) / RAD + 360) % 360 };
+}
+// Tempo über Grund auf Kurs c mit Vorhaltewinkel. Ohne Windrichtung gilt voller Gegenwind
+function overG(V, w, c) { if (w.d == null) return V - w.v; const a = (w.d - c) * RAD, q = w.v * Math.sin(a); return Math.abs(q) >= V ? 0 : Math.sqrt(V * V - q * q) - w.v * Math.cos(a); }
+// Ein Abschnitt in kleinen Schritten, samt Steigen auf die Höhe z. g: km, crs, wind(Anteil der Strecke, Stunden seit Start, Höhe). null: keine Winddaten, t null: nicht machbar
+function leg(o, g, t0, z, h0) {
+  const n = 40, ds = g.km / n; let t = 0, h = h0, mx = 0;
+  for (let i = 0; i < n; i++) {
+    const w = g.wind((i + .5) / n, t0 + t, Math.max(10, h)); if (!w) return null;
+    const v = overG(o.V, w, g.crs); mx = Math.max(mx, w.v); if (!(v >= 10)) return { z, t: null, mx };
+    const dt = ds / v * EXTRA; t += dt; h += Math.sign(z - h) * Math.min(Math.abs(z - h), CLIMB * dt);
+  }
+  return { z, t: mx > o.lim[1] ? null : t, mx, climb: Math.max(0, z - h0) / CLIMB };
+}
+// Ganze Route. o: V, lo, hi, lim, legs[{km, crs, wind, land, stop}] (land: am Ende landen, stop: Pause in Stunden).
+// Beste Höhe je Abschnitt: am schnellsten, bei weniger als einer Minute Unterschied die niedrigere. bad: Abschnitt, der nicht geht
+function route(o) {
+  const L = ZH.filter(z => z >= o.lo && z <= o.hi), legs = []; let t = 0, h = 0, air = 0, u = 0, uh = 0, ua = 0;
+  for (const [i, g] of o.legs.entries()) {
+    const list = L.map(z => leg(o, g, t, z, h)); if (list.some(x => !x)) return null;
+    const ok = list.filter(x => x.t != null && (x.z === o.lo || x.climb <= x.t / 2)), m = Math.min(...ok.map(x => x.t)), best = ok.find(x => x.t <= m + 1 / 60) || null;
+    legs.push({ list, best, t0: t }); if (!best) return { legs, bad: i };
+    const stop = g.land ? g.stop : 0; air += best.t; t += best.t; legs[i].t1 = t; t += stop; legs[i].off = t; h = g.land ? 0 : best.z;
+    if (u != null) { const x = leg(o, g, u, o.lo, uh); if (x && x.t != null) { ua += x.t; u += x.t + stop; uh = g.land ? 0 : o.lo; } else u = null; } // Vergleich: alles auf Mindesthöhe
+  }
+  return { legs, air, all: t, save: u == null ? null : ua - air };
+}
+// Spätester Punkt, von dem es noch direkt nach Hause reicht: mit Reserve, vor dem Dunkelwerden und bei erlaubtem Wind.
+// o: V, lo, lim, legs und x wie bei route, fuel[i] Liter zu Beginn des Abschnitts, use, res, end (Stunden seit Start), pos(i, f) → {km, crs} nach Hause, hw(h, z) Wind zu Hause
+function turnBack(o) {
+  let km = 0, last = null; const n = 20;
+  for (const [i, l] of o.x.legs.entries()) {
+    const g = o.legs[i], h0 = i && !o.legs[i - 1].land ? o.x.legs[i - 1].best.z : 0;
+    for (let k = 0; k <= n; k++) {
+      const f = k / n, t = l.t0 + l.best.t * f, p = o.pos(i, f), b = p.km < .5 ? { t: 0 } : leg(o, { ...p, wind: (q, h, z) => mixW(g.wind(f, h, z), o.hw(h, z), q) }, t, o.lo, k ? l.best.z : h0); if (!b) return null;
+      const why = b.t == null ? 'wind' : !(o.fuel[i] - (l.best.t * f + b.t) * o.use >= o.res - 1e-9) ? 'fuel' : t + b.t > o.end ? 'dark' : ''; // warum es ab hier nicht mehr reicht
+      if (why) return { all: false, why, ...last };
+      last = { i, f, t, km: km + g.km * f };
+    }
+    km += g.km;
+  }
+  return { all: true };
+}
 const inWin = d => d.wins.length ? d.rows.filter(r => ['best', 'mid', 'marg'].includes(r.tier)) : [];
 // Stunden, in denen der Wind nicht zum Platz passt. dirs: erlaubte Richtungen, leer = egal; unter 4 km/h spielt die Richtung keine Rolle
 const wrongDir = (r, dirs) => !!(dirs && dirs.length) && r.dir != null && r.g >= 4 && !dirs.includes(dirK(r.dir));
@@ -291,4 +356,4 @@ function parseCoords(text) {
   if (d) { const f = (a, b, c, neg) => (+a + b / 60 + parseFloat((c || '0').replace(',', '.')) / 3600) * (neg ? -1 : 1); return { lat: f(d[1], d[2], d[3], /s/i.test(d[4])), lon: f(d[5], d[6], d[7], /w/i.test(d[8])) }; }
   return ok(new RegExp(`^\\s*\\(?${N}\\s*[,;\\s]\\s*${E}\\)?\\s*$`).exec(s)) || ok(/^\s*(-?\d{1,2},\d+)[;\s]+(-?\d{1,3},\d+)\s*$/.exec(s)?.map(x => x.replace(',', '.')));
 }
-if (typeof module !== 'undefined') module.exports = { reach, setUnits, wv, wl, hgt, ul, curUrl, alertUrl, nowPick, alertPick, nowCheck, shear, misfit, dirN, setUse, USE0, setRef, REFS, REF0, mosPick, mosRows, mosUrl, mosSources, lift, thL, TH, brief, notice, NOTE, parseCoords, setPlace, evaluate, sun, toLocal, spans, hm, hr, profile, modelUrl, MODELS, DEFAULT_LIM, dayStart, PL, interp };
+if (typeof module !== 'undefined') module.exports = { tempAt, inversion, route, turnBack, leg, overG, distKm, course, mixW, EXTRA, reach, setUnits, wv, wl, hgt, ul, curUrl, alertUrl, nowPick, alertPick, nowCheck, shear, misfit, dirN, setUse, USE0, setRef, REFS, REF0, mosPick, mosRows, mosUrl, mosSources, lift, thL, TH, brief, notice, NOTE, parseCoords, setPlace, evaluate, sun, toLocal, spans, hm, hr, profile, modelUrl, MODELS, DEFAULT_LIM, dayStart, PL, interp };
